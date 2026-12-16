@@ -1,0 +1,21 @@
+{
+  "currency": "USD",
+  "unit": "per_million_tokens",
+  "models": {
+    "deepseek:deepseek-flash": { "input": 0.3, "output": 1.2 },
+    "deepseek:deepseek-v4-pro": { "input": 1.32, "output": 3.96 },
+    "zhipu:glm-5.3-flash": { "input": 0, "output": 0, "note": "免费" },
+    "zhipu:glm-5.4": { "input": 1.4, "output": 4.4 },
+    "radeon-cloud:DeepSeek-V4.1-Flash": { "input": 0, "output": 0, "note": "每日 $5 额度内" },
+    "radeon-cloud:GLM-5.3-Flash": { "input": 0, "output": 0, "note": "每日 $5 额度内" },
+    "radeon-cloud:Qwen3.8-27B": { "input": 0, "output": 0, "note": "每日 $5 额度内" },
+    "c7bc927a-e606-4fe8-a724-1c6578f0b52e:claude-fable-5-2": { "input": 2.536, "output": 12.68 },
+    "c7bc927a-e606-4fe8-a724-1c6578f0b52e:deepseek-flash-1214-free": { "input": 0.00015, "output": 0.0006, "note": "福利免费" },
+    "c7bc927a-e606-4fe8-a724-1c6578f0b52e:deepseek-flash-free": { "input": 0.00015, "output": 0.0006, "note": "福利免费" },
+    "c7bc927a-e606-4fe8-a724-1c6578f0b52e:gemini-4-carbon": { "input": 1.96, "output": 9.8 },
+    "c7bc927a-e606-4fe8-a724-1c6578f0b52e:gemini-4-hydrogen": { "input": 0.342, "output": 1.71 },
+    "c7bc927a-e606-4fe8-a724-1c6578f0b52e:gemini-4-hydrogen-free": { "input": 0, "output": 0, "note": "福利免费" },
+    "c7bc927a-e606-4fe8-a724-1c6578f0b52e:gemini-4-neon": { "input": 0.705, "output": 3.525 },
+    "c7bc927a-e606-4fe8-a724-1c6578f0b52e:gpt-6.3-astra": { "input": 1.28, "output": 6.4 }
+  }
+}

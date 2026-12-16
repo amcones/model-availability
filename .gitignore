@@ -1,0 +1,15 @@
+__pycache__/
+*.pyc
+.DS_Store
+
+# 运行时数据与日志
+availability.sqlite3
+availability.sqlite3-*
+server.log
+server.pid
+data/
+cherrystudio-data/
+
+# 隐私配置：Telegram Bot Token 等，切勿提交
+telegram.json
+.env

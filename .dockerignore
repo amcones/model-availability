@@ -1,0 +1,15 @@
+.git
+.gitignore
+.env
+__pycache__/
+*.pyc
+.DS_Store
+availability.sqlite3*
+server.log
+server.pid
+telegram.json
+data/
+cherrystudio-data/
+README.md
+start.sh
+stop.sh

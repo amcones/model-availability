@@ -1,0 +1,785 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>模型可用性看板</title>
+<link rel="icon" type="image/svg+xml" href="/favicon.svg">
+<link rel="apple-touch-icon" href="/apple-touch-icon.png">
+<style>
+  :root {
+    --bg: #f4f5f7;
+    --panel: #ffffff;
+    --panel-2: #fafafa;
+    --border: #e5e7eb;
+    --text: #111827;
+    --muted: #6b7280;
+    --code-bg: #f1f3f5;
+    --green: #16a34a;
+    --green-soft: #dcfce7;
+    --blue: #2563eb;
+    --red: #dc2626;
+    --red-soft: #fee2e2;
+    --amber: #d97706;
+    --amber-soft: #fef3c7;
+    --gray-soft: #eceef1;
+    --shadow: 0 1px 2px rgba(0,0,0,.04);
+  }
+  @media (prefers-color-scheme: dark) {
+    :root {
+      --bg: #0f1115;
+      --panel: #171a21;
+      --panel-2: #1c2029;
+      --border: #2a2f3a;
+      --text: #e5e7eb;
+      --muted: #9ca3af;
+      --code-bg: #232834;
+      --green: #22c55e;
+      --green-soft: #14311f;
+      --blue: #60a5fa;
+      --red: #f87171;
+      --red-soft: #3a1a1a;
+      --amber: #fbbf24;
+      --amber-soft: #3a2c10;
+      --gray-soft: #262b36;
+      --shadow: 0 1px 2px rgba(0,0,0,.3);
+    }
+  }
+  * { box-sizing: border-box; }
+  body {
+    margin: 0;
+    background: var(--bg);
+    color: var(--text);
+    font: 14px/1.5 -apple-system, BlinkMacSystemFont, "PingFang SC", "Microsoft YaHei", "Segoe UI", sans-serif;
+    -webkit-font-smoothing: antialiased;
+  }
+  .wrap { max-width: 1180px; margin: 0 auto; padding: 28px 20px 60px; }
+  header { display: flex; justify-content: space-between; align-items: flex-start; gap: 16px; flex-wrap: wrap; margin-bottom: 20px; }
+  h1 { font-size: 22px; margin: 0 0 4px; letter-spacing: .2px; }
+  h2 { font-size: 15px; margin: 0; }
+  .sub { color: var(--muted); font-size: 12.5px; margin: 0; }
+  .actions { display: flex; align-items: center; gap: 10px; }
+  button {
+    font: inherit; color: var(--text); background: var(--panel);
+    border: 1px solid var(--border); border-radius: 8px; padding: 6px 12px;
+    cursor: pointer; box-shadow: var(--shadow);
+  }
+  button:hover { border-color: var(--muted); }
+  button:disabled { opacity: .55; cursor: default; }
+  button.primary { background: var(--text); color: var(--bg); border-color: var(--text); }
+  .navlink {
+    font-size: 12.5px; color: var(--text); text-decoration: none; background: var(--panel);
+    border: 1px solid var(--border); border-radius: 8px; padding: 6px 12px;
+    box-shadow: var(--shadow); white-space: nowrap;
+  }
+  .navlink:hover { border-color: var(--muted); }
+  .pill {
+    display: inline-flex; align-items: center; gap: 6px;
+    font-size: 12.5px; padding: 4px 10px; border-radius: 999px;
+    border: 1px solid var(--border); background: var(--panel); color: var(--muted);
+  }
+  .pill i { width: 8px; height: 8px; border-radius: 50%; background: var(--muted); display: inline-block; }
+  .pill.ok { color: var(--green); border-color: color-mix(in srgb, var(--green) 35%, var(--border)); }
+  .pill.ok i { background: var(--green); }
+  .pill.bad { color: var(--red); border-color: color-mix(in srgb, var(--red) 35%, var(--border)); }
+  .pill.bad i { background: var(--red); }
+  .pill.busy i { background: var(--amber); animation: pulse 1s infinite; }
+  @keyframes pulse { 50% { opacity: .3; } }
+
+  .cards { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 12px; margin-bottom: 16px; }
+  .rec-grid { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 12px; }
+  .rec-card { border: 1px solid var(--border); border-radius: 10px; padding: 14px 16px; background: var(--panel-2); min-width: 0; display: flex; flex-direction: column; gap: 8px; }
+  .rec-top { display: flex; justify-content: space-between; align-items: center; gap: 8px; }
+  .rec-badge { font-size: 11.5px; font-weight: 600; padding: 2px 9px; border-radius: 999px; border: 1px solid var(--border); white-space: nowrap; }
+  .rec-badge.fast { color: var(--green); border-color: color-mix(in srgb, var(--green) 40%, var(--border)); }
+  .rec-badge.general { color: var(--blue); border-color: color-mix(in srgb, var(--blue) 40%, var(--border)); }
+  .rec-badge.hard { color: var(--amber); border-color: color-mix(in srgb, var(--amber) 40%, var(--border)); }
+  .rec-score { font-size: 12px; color: var(--muted); font-variant-numeric: tabular-nums; white-space: nowrap; }
+  .rec-model { display: flex; flex-direction: column; gap: 1px; min-width: 0; }
+  .rec-model .p { color: var(--muted); font-size: 12px; }
+  .rec-model .m { font-weight: 650; font-size: 16px; word-break: break-word; }
+  .rec-desc { color: var(--muted); font-size: 12px; line-height: 1.5; }
+  .rec-metrics { display: grid; gap: 4px; padding-top: 8px; border-top: 1px dashed var(--border); font-size: 12.5px; }
+  .rec-row { display: flex; justify-content: space-between; gap: 10px; }
+  .rec-row span { color: var(--muted); flex: 0 0 auto; }
+  .rec-row b { font-weight: 550; font-variant-numeric: tabular-nums; text-align: right; }
+  .rec-alts { color: var(--muted); font-size: 11.5px; line-height: 1.7; border-top: 1px dashed var(--border); padding-top: 6px; }
+  .rec-alt { display: flex; justify-content: space-between; gap: 8px; }
+  .rec-alt span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .rec-alt b { font-weight: 550; font-variant-numeric: tabular-nums; }
+  .rec-empty { color: var(--muted); padding: 12px 4px; font-size: 13px; }
+  @media (max-width: 900px) { .rec-grid { grid-template-columns: 1fr; } }
+  .card {
+    background: var(--panel); border: 1px solid var(--border); border-radius: 12px;
+    padding: 14px 16px; box-shadow: var(--shadow);
+  }
+  .card .label { font-size: 12px; color: var(--muted); }
+  .card .value { font-size: 24px; font-weight: 650; margin-top: 2px; font-variant-numeric: tabular-nums; }
+  .card .value small { font-size: 13px; font-weight: 400; color: var(--muted); }
+  .card .foot { font-size: 12px; color: var(--muted); margin-top: 2px; }
+
+  .panel {
+    background: var(--panel); border: 1px solid var(--border); border-radius: 12px;
+    padding: 16px; margin-bottom: 16px; box-shadow: var(--shadow);
+  }
+  .quota-head-right { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
+  .quota-head-right button { padding: 4px 10px; font-size: 12.5px; border-radius: 7px; box-shadow: none; }
+  .quota-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px; }
+  .quota-grid:empty { display: none; }
+  .qcard { border: 1px solid var(--border); border-radius: 10px; padding: 14px 16px; background: var(--panel-2); min-width: 0; }
+  .qcard.error { border-color: color-mix(in srgb, var(--red) 40%, var(--border)); }
+  .qhead { display: flex; justify-content: space-between; align-items: center; gap: 8px; }
+  .qhead-right { display: flex; align-items: center; gap: 10px; }
+  .qtopup { font-size: 12px; color: var(--green); text-decoration: none; white-space: nowrap; }
+  .qtopup:hover { text-decoration: underline; }
+  .qname { font-weight: 600; font-size: 13.5px; }
+  .qbadge { font-size: 11px; padding: 1px 8px; border-radius: 999px; border: 1px solid var(--border); color: var(--muted); white-space: nowrap; }
+  .qbadge.ok { color: var(--green); border-color: color-mix(in srgb, var(--green) 35%, var(--border)); }
+  .qbadge.error { color: var(--red); border-color: color-mix(in srgb, var(--red) 35%, var(--border)); }
+  .qlabel { color: var(--muted); font-size: 12px; margin-top: 10px; }
+  .qvalue { font-size: 26px; font-weight: 650; letter-spacing: .2px; margin-top: 1px; font-variant-numeric: tabular-nums; }
+  .qsub { color: var(--muted); font-size: 12px; margin-top: 2px; }
+  .qbar { height: 6px; border-radius: 3px; background: var(--gray-soft); overflow: hidden; margin-top: 8px; }
+  .qbar > span { display: block; height: 100%; border-radius: 3px; background: var(--green); }
+  .qbar.amber > span { background: var(--amber); }
+  .qbar.red > span { background: var(--red); }
+  .qdetails { display: grid; grid-template-columns: minmax(0, 1fr); gap: 4px; margin-top: 10px; padding-top: 8px; border-top: 1px dashed var(--border); font-size: 12.5px; }
+  .qdetails:empty { display: none; }
+  .qrow { display: flex; justify-content: space-between; gap: 10px; }
+  .qrow span { color: var(--muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .qrow b { font-weight: 550; font-variant-numeric: tabular-nums; white-space: nowrap; }
+  .qfoot { color: var(--muted); font-size: 11.5px; margin-top: 8px; }
+  .qerr { color: var(--red); font-size: 12px; margin-top: 4px; word-break: break-word; }
+  .qothers { color: var(--muted); font-size: 12px; margin-top: 12px; line-height: 1.7; }
+  .qothers:empty { display: none; }
+  @media (max-width: 820px) { .quota-grid { grid-template-columns: 1fr; } }
+  .panel-head { display: flex; justify-content: space-between; align-items: center; gap: 12px; flex-wrap: wrap; margin-bottom: 12px; }
+  .hint { color: var(--muted); font-size: 12px; }
+  .ranges { display: flex; gap: 6px; }
+  .ranges button { padding: 4px 10px; font-size: 12.5px; border-radius: 7px; box-shadow: none; }
+  .ranges button.active { background: var(--text); color: var(--bg); border-color: var(--text); }
+
+  .table-wrap { overflow-x: auto; }
+  table { border-collapse: collapse; width: 100%; }
+  .status-table th {
+    text-align: left; font-weight: 500; font-size: 12px; color: var(--muted);
+    padding: 8px 10px; border-bottom: 1px solid var(--border); white-space: nowrap;
+  }
+  .status-table td { padding: 9px 10px; border-bottom: 1px solid var(--border); vertical-align: middle; }
+  .status-table tr:last-child td { border-bottom: none; }
+  .prov { color: var(--muted); font-size: 12.5px; white-space: nowrap; }
+  .m-prov { display: none; }
+  code.model { font: 12.5px/1.4 ui-monospace, SFMono-Regular, Menlo, monospace; background: var(--code-bg); padding: 2px 6px; border-radius: 5px; }
+  .dot { display: inline-block; width: 9px; height: 9px; border-radius: 50%; margin-right: 6px; vertical-align: 0; }
+  .dot.ok { background: var(--green); }
+  .dot.bad { background: var(--red); }
+  .dot.unknown { background: var(--muted); }
+  .status-txt { white-space: nowrap; }
+  .status-txt.ok { color: var(--green); }
+  .status-txt.bad { color: var(--red); }
+  .status-txt.unknown { color: var(--muted); }
+  .muted { color: var(--muted); }
+  .small { font-size: 12px; }
+  .uptime { min-width: 130px; }
+  .bar { height: 6px; border-radius: 3px; background: var(--gray-soft); overflow: hidden; margin-top: 4px; }
+  .bar > span { display: block; height: 100%; background: var(--green); border-radius: 3px; }
+  .bar.low > span { background: var(--amber); }
+  .bar.bad > span { background: var(--red); }
+  .err { color: var(--red); font-size: 12px; max-width: 260px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .num { font-variant-numeric: tabular-nums; white-space: nowrap; }
+
+  .matrix-wrap { overflow-x: auto; padding-bottom: 4px; }
+  .matrix { border-collapse: separate; border-spacing: 2px; width: auto; }
+  .matrix th { font-weight: 500; font-size: 11px; color: var(--muted); padding: 0 2px 4px; text-align: center; }
+  .matrix td { padding: 0; }
+  .matrix .lbl {
+    position: sticky; left: 0; z-index: 1; background: var(--panel);
+    padding: 0 10px 0 0; white-space: nowrap; font-size: 12.5px; min-width: 175px; max-width: 240px;
+    overflow: hidden; text-overflow: ellipsis;
+  }
+  .matrix .lbl .m { font-weight: 550; }
+  .matrix .lbl .p { color: var(--muted); font-size: 11.5px; margin-right: 5px; }
+  .cell {
+    width: 34px; height: 24px; border-radius: 4px; text-align: center; vertical-align: middle;
+    font-size: 10.5px; font-variant-numeric: tabular-nums; cursor: default; color: transparent;
+  }
+  .cell:hover { outline: 1.5px solid var(--text); outline-offset: -1px; }
+  .matrix.timeline .cell { width: 10px; height: 18px; border-radius: 2px; }
+  .matrix.timeline, .matrix.hourly { table-layout: fixed; }
+  .matrix.timeline th { overflow: visible; white-space: nowrap; text-align: left; padding: 0 0 4px; }
+  .cell.nodata { background: var(--gray-soft); }
+  .cell.ok-full { background: var(--green); color: #fff; }
+  .cell.ok { background: color-mix(in srgb, var(--green) 62%, var(--panel)); color: #fff; }
+  .cell.warn { background: color-mix(in srgb, var(--amber) 70%, var(--panel)); color: #fff; }
+  .cell.bad { background: color-mix(in srgb, var(--red) 68%, var(--panel)); color: #fff; }
+  .cell.bad-full { background: var(--red); color: #fff; }
+  .matrix.timeline .cell { color: transparent !important; }
+  .th-now { color: var(--text) !important; font-weight: 700 !important; }
+
+  .legend { display: flex; gap: 14px; flex-wrap: wrap; margin-top: 10px; color: var(--muted); font-size: 12px; }
+  .legend-item { display: inline-flex; align-items: center; gap: 5px; }
+  .sw { width: 12px; height: 12px; border-radius: 3px; display: inline-block; }
+  .sw.nodata { background: var(--gray-soft); }
+  .sw.ok-full { background: var(--green); }
+  .sw.ok { background: color-mix(in srgb, var(--green) 62%, var(--panel)); }
+  .sw.warn { background: color-mix(in srgb, var(--amber) 70%, var(--panel)); }
+  .sw.bad-full { background: var(--red); }
+  .empty { color: var(--muted); padding: 26px 8px; text-align: center; }
+  footer { color: var(--muted); font-size: 12px; text-align: center; margin-top: 8px; }
+  @media (max-width: 820px) {
+    .cards { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+    .matrix .lbl { min-width: 130px; max-width: 150px; }
+  }
+  @media (max-width: 640px) {
+    .wrap { padding: 16px 12px 40px; }
+    h1 { font-size: 19px; }
+    header { margin-bottom: 14px; gap: 10px; }
+    .sub { font-size: 11.5px; overflow-wrap: anywhere; }
+    .actions { width: 100%; }
+    .cards { gap: 8px; }
+    .card { padding: 11px 12px; border-radius: 10px; }
+    .card .value { font-size: 20px; }
+    .card .label, .card .foot { font-size: 11px; }
+    .panel { padding: 12px; margin-bottom: 12px; border-radius: 10px; }
+    .panel-head { gap: 8px; }
+    .hint { font-size: 11.5px; }
+    .ranges { flex-wrap: wrap; gap: 5px; }
+    .ranges button { white-space: nowrap; padding: 4px 9px; font-size: 12px; }
+    .quota-head-right { width: 100%; justify-content: space-between; }
+    .qcard { padding: 12px; }
+    .qhead { flex-wrap: wrap; }
+    .qhead-right { flex-wrap: wrap; justify-content: flex-end; }
+    .qvalue { font-size: 23px; }
+    .qdetails { grid-template-columns: minmax(0, 1fr); }
+
+    /* 当前状态：表格改为移动端卡片列表 */
+    .status-table thead { display: none; }
+    .status-table, .status-table tbody { display: block; width: 100%; }
+    .status-table tr {
+      display: block; border: 1px solid var(--border); border-radius: 10px;
+      padding: 10px 12px; margin-bottom: 8px; background: var(--panel-2);
+    }
+    .status-table tr:last-child { margin-bottom: 0; }
+    .status-table td {
+      display: flex; justify-content: space-between; align-items: center;
+      gap: 12px; border: none; padding: 3px 0; text-align: right; min-width: 0;
+    }
+    .status-table td::before {
+      content: attr(data-label); color: var(--muted); font-size: 12px; flex: 0 0 auto;
+    }
+    .status-table td.prov { display: none; }
+    .status-table td.cell-model { padding-bottom: 6px; }
+    .status-table td.cell-model::before { display: none; }
+    .status-table td .v { min-width: 0; text-align: right; }
+    .status-table td.cell-model .v { text-align: left; }
+    .m-prov { display: block; color: var(--muted); font-size: 11.5px; margin-bottom: 2px; }
+    .status-table td.cell-model .model { white-space: normal; word-break: break-word; }
+    .status-txt { white-space: normal; }
+    .status-table td.uptime { min-width: 0; }
+    .status-table td.uptime .v { display: block; width: min(62%, 220px); }
+    .err { max-width: 56vw; }
+
+    .cell { width: 30px; height: 22px; font-size: 10px; }
+    .matrix .lbl { min-width: 112px; max-width: 128px; font-size: 11.5px; }
+    .matrix .lbl .p { display: block; margin-right: 0; line-height: 1.2; }
+    .matrix .lbl .m { display: block; line-height: 1.25; }
+  }
+</style>
+</head>
+<body>
+<div class="wrap">
+  <header>
+    <div>
+      <h1>模型可用性看板</h1>
+    </div>
+    <div class="actions">
+      <a class="navlink" href="/pricing">价格页 ↗</a>
+      <span class="pill" id="statusPill"><i></i><span>加载中</span></span>
+      <button class="primary" id="probeBtn" type="button">立即探测</button>
+    </div>
+  </header>
+
+  <section class="cards" id="cards"></section>
+
+  <section class="panel">
+    <div class="panel-head">
+      <h2>综合推荐</h2>
+      <span class="hint">基于近 24 小时可用率、探测延迟、价格与能力分（Artificial Analysis Intelligence Index）综合评分 · 仅统计当前可用模型</span>
+    </div>
+    <div class="rec-grid" id="recGrid"></div>
+  </section>
+
+  <section class="panel">
+    <div class="panel-head">
+      <h2>平台剩余用量</h2>
+      <div class="quota-head-right">
+        <span class="hint" id="quotaHint">正在加载…</span>
+        <button id="quotaRefreshBtn" type="button">刷新用量</button>
+      </div>
+    </div>
+    <div class="quota-grid" id="quotaGrid"></div>
+    <div class="qothers" id="quotaOthers"></div>
+  </section>
+
+  <section class="panel">
+    <div class="panel-head">
+      <h2>当前状态</h2>
+      <div class="ranges" id="ranges">
+        <button data-hours="6" type="button">6 小时</button>
+        <button data-hours="24" class="active" type="button">24 小时</button>
+        <button data-hours="72" type="button">3 天</button>
+        <button data-hours="168" type="button">7 天</button>
+        <button data-hours="720" type="button">30 天</button>
+      </div>
+    </div>
+    <div class="table-wrap" id="statusWrap"></div>
+  </section>
+
+  <section class="panel">
+    <div class="panel-head">
+      <h2>分时段可用率（按小时）</h2>
+      <span class="hint">每格 = 所选区间内该小时所有探测的成功率，悬停看明细</span>
+    </div>
+    <div class="matrix-wrap" id="hourlyWrap"></div>
+    <div class="legend">
+      <span class="legend-item"><i class="sw nodata"></i>暂无数据</span>
+      <span class="legend-item"><i class="sw ok-full"></i>100%</span>
+      <span class="legend-item"><i class="sw ok"></i>80–99%</span>
+      <span class="legend-item"><i class="sw warn"></i>50–79%</span>
+      <span class="legend-item"><i class="sw bad-full"></i>低于 50%（含 0%）</span>
+    </div>
+  </section>
+
+  <section class="panel">
+    <div class="panel-head">
+      <h2>可用性时间线</h2>
+      <span class="hint" id="timelineHint"></span>
+    </div>
+    <div class="matrix-wrap" id="timelineWrap"></div>
+    <div class="legend">
+      <span class="legend-item"><i class="sw nodata"></i>无探测</span>
+      <span class="legend-item"><i class="sw ok-full"></i>全部成功</span>
+      <span class="legend-item"><i class="sw warn"></i>部分成功</span>
+      <span class="legend-item"><i class="sw bad-full"></i>全部失败</span>
+    </div>
+  </section>
+
+  <footer>探测方式：经本地 Cherry Studio API 网关发送 max_tokens=1 的最小请求；HTTP 200 记为可用，其余（限流、额度、超时等）记为不可用。</footer>
+</div>
+
+<script>
+(function () {
+  const state = { hours: 24, data: null, timers: {} };
+  const $ = (s, el) => (el || document).querySelector(s);
+
+  const esc = (s) =>
+    String(s == null ? '' : s).replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+
+  function fmtTime(ts) {
+    if (!ts) return '—';
+    return new Date(ts * 1000).toLocaleTimeString('zh-CN', { hour12: false, hour: '2-digit', minute: '2-digit' });
+  }
+  function fmtDateTime(ts) {
+    if (!ts) return '—';
+    const d = new Date(ts * 1000);
+    return d.toLocaleDateString('zh-CN', { month: '2-digit', day: '2-digit' }) + ' ' +
+      d.toLocaleTimeString('zh-CN', { hour12: false, hour: '2-digit', minute: '2-digit', second: '2-digit' });
+  }
+  function fmtLatency(ms) {
+    if (ms == null) return '—';
+    return ms >= 1000 ? (ms / 1000).toFixed(1) + 's' : ms + 'ms';
+  }
+  function pct(ok, total) {
+    if (!total) return null;
+    return ok / total;
+  }
+  function fmtPct(v) {
+    if (v == null) return '—';
+    return Math.round(v * 1000) / 10 + '%';
+  }
+  function cellClass(ok, total) {
+    if (!total) return 'nodata';
+    const p = ok / total;
+    if (p >= 0.999) return 'ok-full';
+    if (p >= 0.8) return 'ok';
+    if (p >= 0.5) return 'warn';
+    return 'bad-full';
+  }
+  function fmtTok(n) {
+    const x = Number(n) || 0;
+    if (x >= 1e8) return (x / 1e8).toFixed(2) + ' 亿';
+    if (x >= 1e4) return (x / 1e4).toFixed(1) + ' 万';
+    return String(x);
+  }
+  function bucketLabel(sec) {
+    if (sec < 3600) return Math.round(sec / 60) + ' 分钟';
+    if (sec < 86400) return Math.round(sec / 3600) + ' 小时';
+    return Math.round(sec / 86400) + ' 天';
+  }
+
+  function renderHeader(d) {
+    const s = d.state || {};
+    const pill = $('#statusPill');
+    let cls = '', txt = '等待探测';
+    if (s.probing) { cls = 'busy'; txt = '探测中…'; }
+    else if (s.gateway_ok === false) { cls = 'bad'; txt = '网关异常'; }
+    else if (s.gateway_ok === true) { cls = 'ok'; txt = '网关正常'; }
+    pill.className = 'pill ' + cls;
+    pill.innerHTML = '<i></i><span>' + esc(txt) + '</span>';
+
+    $('#probeBtn').disabled = !!s.probing;
+  }
+
+  function renderRecommendations(rec) {
+    const grid = $('#recGrid');
+    if (!rec || !rec.scenarios) {
+      grid.innerHTML = '<div class="rec-empty">加载中…</div>';
+      return;
+    }
+    grid.innerHTML = rec.scenarios.map((s) => {
+      const p = s.pick;
+      if (!p) {
+        return '<div class="rec-card"><div class="rec-top"><span class="rec-badge ' + esc(s.id) + '">' +
+          esc(s.label) + '</span></div><div class="rec-desc">' + esc(s.desc) + '</div>' +
+          '<div class="rec-empty">当前没有可用模型</div></div>';
+      }
+      let price;
+      if (p.price_note) price = p.price_note;
+      else if (Number(p.price_input) === 0 && Number(p.price_output) === 0) price = '免费';
+      else price = '$' + Number(p.price_input) + ' / $' + Number(p.price_output);
+      const alts = (s.alternatives || []).map((a) =>
+        '<div class="rec-alt"><span title="' + esc(a.provider + ' / ' + a.model + ' · 能力分 ' +
+          (a.capability != null ? a.capability : '—') + ' · 延迟 ' +
+          (a.latency_ms >= 1000 ? (a.latency_ms / 1000).toFixed(1) + 's' : a.latency_ms + 'ms') +
+          ' · 可用率 ' + Math.round(a.uptime * 100) + '%') + '">' +
+          esc(a.provider + ' / ' + a.model) + '</span><b>' + Math.round(a.score * 100) + '</b></div>'
+      ).join('');
+      const latency = p.latency_ms >= 1000 ? (p.latency_ms / 1000).toFixed(1) + 's' : p.latency_ms + 'ms';
+      const capText = p.capability != null ? String(p.capability) : '—';
+      return '<div class="rec-card">' +
+        '<div class="rec-top"><span class="rec-badge ' + esc(s.id) + '">' + esc(s.label) + '</span>' +
+        '<span class="rec-score">综合分 ' + Math.round(p.score * 100) + '</span></div>' +
+        '<div class="rec-model"><span class="p">' + esc(p.provider) + '</span><span class="m">' + esc(p.model) + '</span></div>' +
+        '<div class="rec-desc">' + esc(s.desc) + '</div>' +
+        '<div class="rec-metrics">' +
+          '<div class="rec-row"><span>能力分（AA Index）</span><b>' + esc(capText) + '</b></div>' +
+          '<div class="rec-row"><span>价格（每百万 tokens）</span><b>' + esc(price) + '</b></div>' +
+          '<div class="rec-row"><span>近 24h 可用率</span><b>' + Math.round(p.uptime * 100) + '%（' +
+            p.ok_count + '/' + p.samples + '）</b></div>' +
+          '<div class="rec-row"><span>探测中位延迟</span><b>' + latency + '</b></div>' +
+        '</div>' +
+        (alts ? '<div class="rec-alts"><div>备选（综合分）</div>' + alts + '</div>' : '') +
+      '</div>';
+    }).join('');
+  }
+
+  function renderCards(d) {
+    const models = d.models || [];
+    const total = models.length;
+    let avail = 0, probes = 0, okProbes = 0;
+    for (const m of models) {
+      if (m.latest && m.latest.ok) avail++;
+      okProbes += m.ok_count || 0;
+      probes += m.samples || 0;
+    }
+    const rate = probes ? okProbes / probes : null;
+    const cards = [
+      {
+        label: '当前可用模型',
+        value: total ? avail + ' <small>/ ' + total + '</small>' : '—',
+        foot: total ? (avail === total ? '全部可用' : (total - avail) + ' 个当前不可用') : '等待首次探测',
+      },
+      {
+        label: '区间可用率',
+        value: rate == null ? '—' : fmtPct(rate),
+        foot: '按所选 ' + d.hours + ' 小时内的探测计算',
+      },
+      {
+        label: '累计探测次数',
+        value: String(d.total_probes || 0),
+        foot: '每次每个模型消耗约 1 个输出 token',
+      },
+      {
+        label: '自动探测间隔',
+        value: (d.interval >= 60 ? Math.round(d.interval / 60) + ' <small>分钟</small>' : d.interval + ' <small>秒</small>'),
+        foot: '历史数据保存在本机 SQLite',
+      },
+    ];
+    $('#cards').innerHTML = cards.map((c) =>
+      '<div class="card"><div class="label">' + esc(c.label) + '</div>' +
+      '<div class="value">' + c.value + '</div>' +
+      '<div class="foot">' + esc(c.foot) + '</div></div>'
+    ).join('');
+  }
+
+  function renderStatus(d) {
+    const models = d.models || [];
+    if (!models.length) {
+      $('#statusWrap').innerHTML = '<div class="empty">暂无数据，等待首次探测完成…</div>';
+      return;
+    }
+    let html = '<table class="status-table"><thead><tr>' +
+      '<th>服务商</th><th>模型</th><th>当前状态</th><th>耗时</th>' +
+      '<th>区间可用率</th><th>最近错误</th></tr></thead><tbody>';
+    for (const m of models) {
+      const l = m.latest;
+      const status = !l ? 'unknown' : (l.ok ? 'ok' : 'bad');
+      const statusText = !l ? '未知' : (l.ok ? '可用' : '不可用' + (l.status ? ' · ' + l.status : ''));
+      const up = m.uptime;
+      const barCls = up == null ? '' : (up >= 0.8 ? '' : (up >= 0.5 ? 'low' : 'bad'));
+      const err = l && !l.ok && l.error ? '<span title="' + esc(l.error) + '">' + esc(l.error) + '</span>' : '<span class="muted">—</span>';
+      html += '<tr>' +
+        '<td class="prov">' + esc(m.provider) + '</td>' +
+        '<td class="cell-model" data-label="模型"><span class="v"><div class="m-prov">' + esc(m.provider) + '</div><code class="model">' + esc(m.model) + '</code></span></td>' +
+        '<td class="status-txt ' + status + '" data-label="当前状态"><span class="v"><span class="dot ' + status + '"></span>' + esc(statusText) + '</span></td>' +
+        '<td class="num muted" data-label="耗时"><span class="v">' + (l ? fmtLatency(l.latency_ms) : '—') + '</span></td>' +
+        '<td class="uptime" data-label="区间可用率"><span class="v">' +
+          '<span class="num">' + fmtPct(up) + '</span> <span class="muted small">(' + (m.ok_count || 0) + '/' + (m.samples || 0) + ')</span>' +
+          '<div class="bar ' + barCls + '"><span style="width:' + (up == null ? 0 : Math.round(up * 100)) + '%"></span></div>' +
+        '</span></td>' +
+        '<td data-label="最近错误"><span class="v"><div class="err">' + err + '</div></span></td>' +
+      '</tr>';
+    }
+    html += '</tbody></table>';
+    $('#statusWrap').innerHTML = html;
+  }
+
+  function renderHourly(d) {
+    const models = d.models || [];
+    if (!models.length) {
+      $('#hourlyWrap').innerHTML = '<div class="empty">暂无数据，等待首次探测完成…</div>';
+      return;
+    }
+    const nowHour = new Date().getHours();
+    const mobile = window.innerWidth < 640;
+    const cellW = mobile ? 32 : 36;
+    const lblW = mobile ? 118 : 200;
+    const cols = '<col style="width:' + lblW + 'px">' + ('<col style="width:' + cellW + 'px">').repeat(24);
+    let html = '<table class="matrix hourly" style="width:' + (lblW + 24 * cellW) + 'px"><colgroup>' + cols + '</colgroup><thead><tr><th class="lbl" style="text-align:left">模型</th>';
+    for (let h = 0; h < 24; h++) {
+      html += '<th class="' + (h === nowHour ? 'th-now' : '') + '" title="' + h + ':00 – ' + (h + 1) + ':00">' + h + '</th>';
+    }
+    html += '</tr></thead><tbody>';
+    for (const m of models) {
+      html += '<tr><td class="lbl" title="' + esc(m.provider + ' / ' + m.model) + '">' +
+        '<span class="p">' + esc(m.provider) + '</span><span class="m">' + esc(m.model) + '</span></td>';
+      for (let h = 0; h < 24; h++) {
+        const c = m.hourly ? m.hourly[h] : null;
+        if (!c || !c[1]) {
+          html += '<td class="cell nodata" title="' + h + ' 时：暂无数据"></td>';
+        } else {
+          const p = c[0] / c[1];
+          html += '<td class="cell ' + cellClass(c[0], c[1]) + '" title="' +
+            esc(h + ' 时：可用 ' + c[0] + '/' + c[1] + '（' + fmtPct(p) + '）') + '">' + Math.round(p * 100) + '</td>';
+        }
+      }
+      html += '</tr>';
+    }
+    html += '</tbody></table>';
+    const hwrap = $('#hourlyWrap');
+    hwrap.innerHTML = html;
+    // 切换时间范围时把当前小时滚到可见位置（移动端尤其需要）
+    if (state.hourlyScrolledFor !== d.hours) {
+      state.hourlyScrolledFor = d.hours;
+      const th = hwrap.querySelectorAll('thead tr th')[nowHour + 1];
+      if (th) {
+        const wr = hwrap.getBoundingClientRect();
+        const tr = th.getBoundingClientRect();
+        hwrap.scrollLeft = Math.max(0, tr.right - wr.left + hwrap.scrollLeft - hwrap.clientWidth);
+      }
+    }
+  }
+
+  function renderTimeline(d) {
+    const models = d.models || [];
+    if (!models.length) {
+      $('#timelineWrap').innerHTML = '<div class="empty">暂无数据，等待首次探测完成…</div>';
+      return;
+    }
+    const buckets = d.buckets || [];
+    const sec = d.bucket_seconds || 600;
+    $('#timelineHint').textContent = '所选 ' + d.hours + ' 小时 · 每格 ' + bucketLabel(sec) + ' · 悬停看明细';
+    const step = Math.max(1, Math.ceil(buckets.length / 10));
+    const lblW = window.innerWidth < 640 ? 122 : 210;
+    const cols = '<col style="width:' + lblW + 'px">' + '<col style="width:12px">'.repeat(buckets.length);
+    let html = '<table class="matrix timeline" style="width:' + (lblW + buckets.length * 12) + 'px"><colgroup>' + cols + '</colgroup><thead><tr><th class="lbl"></th>';
+    for (let i = 0; i < buckets.length; i++) {
+      html += '<th>' + (i % step === 0 ? fmtTime(buckets[i]) : '') + '</th>';
+    }
+    html += '</tr></thead><tbody>';
+    for (const m of models) {
+      html += '<tr><td class="lbl" title="' + esc(m.provider + ' / ' + m.model) + '">' +
+        '<span class="p">' + esc(m.provider) + '</span><span class="m">' + esc(m.model) + '</span></td>';
+      for (let i = 0; i < buckets.length; i++) {
+        const c = m.timeline ? m.timeline[i] : null;
+        let cls = 'nodata', tip = fmtTime(buckets[i]) + '：无探测';
+        if (c && c[1]) {
+          const p = c[0] / c[1];
+          if (p >= 0.999) cls = 'ok-full';
+          else if (p > 0) cls = 'warn';
+          else cls = 'bad-full';
+          tip = fmtTime(buckets[i]) + '：可用 ' + c[0] + '/' + c[1];
+        }
+        html += '<td class="cell ' + cls + '" title="' + esc(tip) + '"></td>';
+      }
+      html += '</tr>';
+    }
+    html += '</tbody></table>';
+    const wrap = $('#timelineWrap');
+    wrap.innerHTML = html;
+    // 每次切换时间范围时滚到最右边（最新时段）；自动刷新不打扰用户手动滚动
+    if (state.timelineScrolledFor !== d.hours) {
+      state.timelineScrolledFor = d.hours;
+      wrap.scrollLeft = wrap.scrollWidth;
+    }
+  }
+
+  function renderQuotas(q) {
+    const grid = $('#quotaGrid');
+    const others = $('#quotaOthers');
+    if (!q || !q.providers || !q.providers.length) {
+      $('#quotaHint').textContent = '加载中…';
+      grid.innerHTML = '';
+      others.textContent = '';
+      return;
+    }
+    const every = q.ttl >= 60 ? Math.round(q.ttl / 60) + ' 分钟' : q.ttl + ' 秒';
+    $('#quotaHint').textContent = '更新于 ' + fmtDateTime(q.fetched_at) + ' · 每 ' + every + ' 自动刷新';
+    const supported = q.providers.filter((p) => p.status !== 'unsupported');
+    const unsupported = q.providers.filter((p) => p.status === 'unsupported');
+    grid.innerHTML = supported.map((p) => {
+      const local = p.local;
+      let foot = '';
+      if (local && local.requests) {
+        foot = '今日本地估算 ' + local.requests + ' 次' +
+          (local.tokens ? ' · ' + fmtTok(local.tokens) + ' tokens' : '') +
+          (local.cost ? ' · ≈$' + Number(local.cost).toFixed(4) : '');
+      }
+      const details = (p.details || []).map((d) =>
+        '<div class="qrow"><span title="' + esc(d.label) + '">' + esc(d.label) + '</span><b>' + esc(d.value) + '</b></div>'
+      ).join('');
+      const bar = p.bar
+        ? '<div class="qbar ' + esc(p.bar.tone || '') + '"><span style="width:' +
+          Math.max(0, Math.min(100, Number(p.bar.percent) || 0)) + '%"></span></div>'
+        : '';
+      const badge = p.status === 'ok'
+        ? '<span class="qbadge ok">正常</span>'
+        : '<span class="qbadge error">获取失败</span>';
+      const topup = p.topup_url
+        ? '<a class="qtopup" href="' + esc(p.topup_url) + '" target="_blank" rel="noopener noreferrer">' +
+          esc(p.topup_label || '去充值') + ' ↗</a>'
+        : '';
+      return '<div class="qcard ' + (p.status === 'error' ? 'error' : '') + '">' +
+        '<div class="qhead"><span class="qname">' + esc(p.name) + '</span>' +
+        '<div class="qhead-right">' + topup + badge + '</div></div>' +
+        '<div class="qlabel">' + esc(p.headline_label || '剩余用量') + '</div>' +
+        '<div class="qvalue">' + esc(p.headline || '—') + '</div>' +
+        '<div class="qsub">' + esc(p.sub || '') + '</div>' + bar +
+        (p.error ? '<div class="qerr">' + esc(p.error) + '</div>' : '') +
+        '<div class="qdetails">' + details + '</div>' +
+        (foot ? '<div class="qfoot">' + esc(foot) + '</div>' : '') +
+      '</div>';
+    }).join('');
+    if (unsupported.length) {
+      others.innerHTML = '其他已启用平台：' + unsupported.map((p) => {
+        const local = p.local;
+        const tail = local && local.requests ? '（今日本地记录 ' + local.requests + ' 次）' : '';
+        const link = p.topup_url
+          ? ' <a class="qtopup" href="' + esc(p.topup_url) + '" target="_blank" rel="noopener noreferrer">' +
+            esc(p.topup_label || '去充值') + ' ↗</a>'
+          : '';
+        return esc(p.name) + link + tail;
+      }).join('、') + ' —— 这些平台未提供余额查询接口。';
+    } else {
+      others.textContent = '';
+    }
+  }
+
+  function render() {
+    const d = state.data;
+    if (!d) return;
+    renderHeader(d);
+    renderCards(d);
+    renderRecommendations(d.recommendations);
+    renderQuotas(d.quotas);
+    renderStatus(d);
+    renderHourly(d);
+    renderTimeline(d);
+  }
+
+  async function load() {
+    try {
+      const res = await fetch('/api/data?hours=' + state.hours, { cache: 'no-store' });
+      if (!res.ok) throw new Error('HTTP ' + res.status);
+      state.data = await res.json();
+      render();
+    } catch (e) {
+      const pill = $('#statusPill');
+      pill.className = 'pill bad';
+      pill.innerHTML = '<i></i><span>看板服务连接失败</span>';
+    }
+  }
+
+  function startFastPolling() {
+    if (state.timers.fast) return;
+    state.timers.fast = setInterval(async () => {
+      await load();
+      if (state.data && !state.data.state.probing) {
+        clearInterval(state.timers.fast);
+        state.timers.fast = null;
+        $('#probeBtn').disabled = false;
+        setTimeout(load, 500);
+      }
+    }, 1500);
+    setTimeout(() => {
+      if (state.timers.fast) {
+        clearInterval(state.timers.fast);
+        state.timers.fast = null;
+        $('#probeBtn').disabled = false;
+      }
+    }, 90000);
+  }
+
+  $('#probeBtn').addEventListener('click', async () => {
+    const btn = $('#probeBtn');
+    btn.disabled = true;
+    try {
+      await fetch('/api/probe', { method: 'POST' });
+    } catch (e) { /* load() 会反映错误 */ }
+    await load();
+    if (state.data && state.data.state.probing) {
+      startFastPolling();
+    } else {
+      btn.disabled = false;
+    }
+  });
+
+  $('#quotaRefreshBtn').addEventListener('click', async () => {
+    const btn = $('#quotaRefreshBtn');
+    btn.disabled = true;
+    btn.textContent = '刷新中…';
+    try {
+      await fetch('/api/quotas/refresh', { method: 'POST' });
+      await load();
+    } catch (e) { /* load() 会反映错误 */ }
+    btn.disabled = false;
+    btn.textContent = '刷新用量';
+  });
+
+  $('#ranges').addEventListener('click', (e) => {
+    const b = e.target.closest('button[data-hours]');
+    if (!b) return;
+    state.hours = Number(b.dataset.hours);
+    for (const x of document.querySelectorAll('#ranges button')) x.classList.toggle('active', x === b);
+    load();
+  });
+
+  load();
+  setInterval(() => {
+    if (state.data && state.data.state.probing && !state.timers.fast) startFastPolling();
+    if (!state.timers.fast) load();
+  }, 15000);
+})();
+</script>
+</body>
+</html>

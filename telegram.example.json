@@ -1,0 +1,13 @@
+{
+  "enabled": false,
+  "bot_token": "YOUR_TELEGRAM_BOT_TOKEN",
+  "chat_ids": ["YOUR_TELEGRAM_CHAT_ID"],
+  "thresholds": {
+    "deepseek": { "min": 5.0 },
+    "teamorouter": { "min": 2.0 },
+    "amd": { "min": 20.0 },
+    "zhipu": { "min": 10.0 },
+    "zhipu_balance": { "min": 5.0 }
+  },
+  "notify_recovery": true
+}

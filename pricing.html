@@ -1,0 +1,206 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>模型价格表</title>
+<link rel="icon" type="image/svg+xml" href="/favicon.svg">
+<link rel="apple-touch-icon" href="/apple-touch-icon.png">
+<style>
+  :root {
+    --bg: #f4f5f7; --panel: #ffffff; --panel-2: #fafafa; --border: #e5e7eb;
+    --text: #111827; --muted: #6b7280; --code-bg: #f1f3f5;
+    --green: #16a34a; --red: #dc2626; --amber: #d97706;
+    --shadow: 0 1px 2px rgba(0,0,0,.04);
+  }
+  @media (prefers-color-scheme: dark) {
+    :root {
+      --bg: #0f1115; --panel: #171a21; --panel-2: #1c2029; --border: #2a2f3a;
+      --text: #e5e7eb; --muted: #9ca3af; --code-bg: #232834;
+      --green: #22c55e; --red: #f87171; --amber: #fbbf24;
+      --shadow: 0 1px 2px rgba(0,0,0,.3);
+    }
+  }
+  * { box-sizing: border-box; }
+  body {
+    margin: 0; background: var(--bg); color: var(--text);
+    font: 14px/1.5 -apple-system, BlinkMacSystemFont, "PingFang SC", "Microsoft YaHei", "Segoe UI", sans-serif;
+    -webkit-font-smoothing: antialiased;
+  }
+  .wrap { max-width: 1100px; margin: 0 auto; padding: 28px 20px 60px; }
+  header { display: flex; justify-content: space-between; align-items: flex-start; gap: 14px; flex-wrap: wrap; margin-bottom: 20px; }
+  h1 { font-size: 22px; margin: 0 0 4px; }
+  h2 { font-size: 15px; margin: 0; }
+  .sub { color: var(--muted); font-size: 12.5px; margin: 0; }
+  .actions { display: flex; align-items: center; gap: 10px; }
+  .navlink, button {
+    font: inherit; color: var(--text); background: var(--panel); border: 1px solid var(--border);
+    border-radius: 8px; padding: 6px 12px; cursor: pointer; box-shadow: var(--shadow);
+    text-decoration: none; white-space: nowrap;
+  }
+  .navlink:hover, button:hover { border-color: var(--muted); }
+  button:disabled { opacity: .55; cursor: default; }
+  button.primary { background: var(--text); color: var(--bg); border-color: var(--text); }
+  .panel { background: var(--panel); border: 1px solid var(--border); border-radius: 12px; padding: 16px; margin-bottom: 16px; box-shadow: var(--shadow); }
+  .panel-head { display: flex; justify-content: space-between; align-items: center; gap: 10px; flex-wrap: wrap; margin-bottom: 6px; }
+  .phead { display: flex; align-items: center; gap: 10px; }
+  .pmeta { display: flex; align-items: center; gap: 12px; font-size: 12.5px; }
+  .pmeta a, .navlink { color: var(--text); }
+  .pmeta a { color: var(--muted); text-decoration: none; }
+  .pmeta a:hover { color: var(--text); text-decoration: underline; }
+  .pill { display: inline-flex; align-items: center; gap: 6px; font-size: 12px; padding: 2px 9px; border-radius: 999px; border: 1px solid var(--border); color: var(--muted); white-space: nowrap; }
+  .pill i { width: 7px; height: 7px; border-radius: 50%; background: var(--muted); display: inline-block; }
+  .pill.ok { color: var(--green); border-color: color-mix(in srgb, var(--green) 35%, var(--border)); }
+  .pill.ok i { background: var(--green); }
+  .pill.bad { color: var(--red); border-color: color-mix(in srgb, var(--red) 35%, var(--border)); }
+  .pill.bad i { background: var(--red); }
+  .hint { color: var(--muted); font-size: 12px; margin-bottom: 6px; }
+  .hint .err { color: var(--red); }
+  .price-row {
+    display: grid; grid-template-columns: minmax(170px, 1.1fr) minmax(0, 2fr);
+    gap: 6px 16px; padding: 10px 0; border-bottom: 1px dashed var(--border);
+  }
+  .price-row:last-child { border-bottom: none; }
+  .price-main { min-width: 0; display: flex; align-items: baseline; gap: 8px; flex-wrap: wrap; }
+  .price-model { font: 600 13px/1.5 ui-monospace, SFMono-Regular, Menlo, monospace; word-break: break-word; }
+  .alias { color: var(--muted); font: 11.5px/1.5 -apple-system, "PingFang SC", sans-serif; font-weight: 400; }
+  .price-values { display: flex; flex-wrap: wrap; gap: 6px 16px; font-size: 12.5px; justify-content: flex-end; align-items: baseline; }
+  .pv { color: var(--muted); white-space: nowrap; }
+  .pv b { color: var(--text); font-weight: 600; margin-left: 4px; font-variant-numeric: tabular-nums; }
+  .pv.missing { color: var(--muted); }
+  .price-note { grid-column: 1 / -1; color: var(--muted); font-size: 11.5px; line-height: 1.5; }
+  .empty { color: var(--muted); padding: 18px 4px; text-align: center; }
+  footer { color: var(--muted); font-size: 12px; text-align: center; margin-top: 8px; line-height: 1.7; }
+  @media (max-width: 640px) {
+    .wrap { padding: 16px 12px 40px; }
+    h1 { font-size: 19px; }
+    .sub { font-size: 11.5px; overflow-wrap: anywhere; }
+    .actions { width: 100%; }
+    .panel { padding: 12px; border-radius: 10px; margin-bottom: 12px; }
+    .price-row { grid-template-columns: 1fr; gap: 4px; }
+    .price-values { justify-content: flex-start; }
+    .price-note { margin-top: 0; }
+  }
+</style>
+</head>
+<body>
+<div class="wrap">
+  <header>
+    <div>
+      <h1>模型价格表</h1>
+      <p class="sub" id="subtitle">正在加载价格…</p>
+    </div>
+    <div class="actions">
+      <a class="navlink" href="/">← 返回看板</a>
+      <button class="primary" id="refreshBtn" type="button">刷新价格</button>
+    </div>
+  </header>
+  <div id="providers"><div class="panel"><div class="empty">正在加载…</div></div></div>
+  <footer>价格实时拉取自各平台官方价格接口或定价文档；单位为每百万 tokens。不同平台币种不同，请留意各自标注。<br>DeepSeek 高峰时段：北京时间工作日 9:00-12:00、14:00-18:00，其余时段（含周末）为空闲半价。</footer>
+</div>
+<script>
+(function () {
+  const $ = (s) => document.querySelector(s);
+  const esc = (s) => String(s == null ? '' : s).replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+
+  function fmtDateTime(ts) {
+    if (!ts) return '—';
+    const d = new Date(ts * 1000);
+    return d.toLocaleDateString('zh-CN', { month: '2-digit', day: '2-digit' }) + ' ' +
+      d.toLocaleTimeString('zh-CN', { hour12: false, hour: '2-digit', minute: '2-digit', second: '2-digit' });
+  }
+  function symOf(cur) {
+    const c = String(cur || '').toUpperCase();
+    if (c === 'CNY' || c === 'RMB') return '¥';
+    if (c === 'USD') return '$';
+    return c ? c + ' ' : '';
+  }
+  function fmtNum(v) {
+    if (v == null || v === '' || isNaN(Number(v))) return '—';
+    const n = Number(v);
+    if (n === 0) return '0';
+    if (n < 0.01) return n.toPrecision(2).replace(/\.?0+$/, '');
+    if (n < 1) return n.toFixed(4).replace(/0+$/, '').replace(/\.$/, '');
+    const s2 = n.toFixed(2).replace(/0+$/, '').replace(/\.$/, '');
+    if (Math.abs(n - Number(s2)) < 0.0005) return s2;
+    return n.toFixed(3).replace(/0+$/, '').replace(/\.$/, '');
+  }
+
+  function priceRow(m) {
+    const p = m.price;
+    if (!p) {
+      return '<div class="price-row"><div class="price-main"><div class="price-model">' + esc(m.model) + '</div></div>' +
+        '<div class="price-values"><span class="pv missing">暂无价格数据</span></div></div>';
+    }
+    const sym = symOf(p.currency);
+    const vals = [];
+    vals.push('<span class="pv">输入<b>' + sym + fmtNum(p.input) + '</b></span>');
+    vals.push('<span class="pv">输出<b>' + sym + fmtNum(p.output) + '</b></span>');
+    if (p.cache_read != null) vals.push('<span class="pv">缓存命中<b>' + sym + fmtNum(p.cache_read) + '</b></span>');
+    const notes = [];
+    if (p.list_input != null && p.list_output != null) {
+      notes.push('官方标价：输入 ' + sym + fmtNum(p.list_input) + ' / 输出 ' + sym + fmtNum(p.list_output));
+    }
+    if (p.off_peak) {
+      let s = '空闲时段：输入 ' + sym + fmtNum(p.off_peak.input) + ' / 输出 ' + sym + fmtNum(p.off_peak.output);
+      if (p.off_peak.cache_read != null) s += ' / 缓存命中 ' + sym + fmtNum(p.off_peak.cache_read);
+      notes.push(s);
+    }
+    if (p.note) notes.push(p.note);
+    const alias = p.display_name && p.display_name !== m.model ? ' <span class="alias">' + esc(p.display_name) + '</span>' : '';
+    return '<div class="price-row">' +
+      '<div class="price-main"><div class="price-model">' + esc(m.model) + alias + '</div></div>' +
+      '<div class="price-values">' + vals.join('') + '</div>' +
+      (notes.length ? '<div class="price-note">' + esc(notes.join(' · ')) + '</div>' : '') +
+    '</div>';
+  }
+
+  function render(d) {
+    const every = d.ttl >= 60 ? Math.round(d.ttl / 60) + ' 分钟' : d.ttl + ' 秒';
+    $('#subtitle').textContent = '价格实时拉取自各平台官方价格接口 / 定价文档 · 更新于 ' + fmtDateTime(d.updated_at) + ' · 每 ' + every + ' 自动刷新';
+    const html = (d.providers || []).map((prov) => {
+      const badge = prov.status === 'ok'
+        ? '<span class="pill ok"><i></i>正常</span>'
+        : '<span class="pill bad"><i></i>获取失败</span>';
+      const rows = (prov.monitored || []).map(priceRow).join('');
+      const err = prov.error ? ' · <span class="err">' + esc(prov.error) + '</span>' : '';
+      return '<section class="panel">' +
+        '<div class="panel-head"><div class="phead"><h2>' + esc(prov.name) + '</h2>' + badge + '</div>' +
+        '<div class="pmeta">' +
+          '<a href="' + esc(prov.page_url) + '" target="_blank" rel="noopener noreferrer">官方价格页 ↗</a>' +
+          '<a href="' + esc(prov.source_url) + '" target="_blank" rel="noopener noreferrer">数据来源 ↗</a>' +
+        '</div></div>' +
+        '<div class="hint">单位：每百万 tokens · 拉取时间 ' + fmtDateTime(prov.fetched_at) + err + '</div>' +
+        (rows ? '<div class="price-list">' + rows + '</div>' : '<div class="empty">暂无监控模型</div>') +
+      '</section>';
+    }).join('');
+    $('#providers').innerHTML = html || '<div class="panel"><div class="empty">暂无价格数据</div></div>';
+  }
+
+  async function load() {
+    try {
+      const res = await fetch('/api/pricing', { cache: 'no-store' });
+      render(await res.json());
+    } catch (e) {
+      $('#subtitle').textContent = '加载失败：' + String(e);
+    }
+  }
+
+  $('#refreshBtn').addEventListener('click', async () => {
+    const btn = $('#refreshBtn');
+    btn.disabled = true;
+    btn.textContent = '刷新中…';
+    try {
+      await fetch('/api/pricing/refresh', { method: 'POST' });
+      await load();
+    } catch (e) { /* load 会显示错误 */ }
+    btn.disabled = false;
+    btn.textContent = '刷新价格';
+  });
+
+  load();
+  setInterval(load, 30000);
+})();
+</script>
+</body>
+</html>

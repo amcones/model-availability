@@ -1,0 +1,22 @@
+{
+  "source": "Artificial Analysis Intelligence Index v5.0.2",
+  "source_url": "https://artificialanalysis.ai/evaluations/artificial-analysis-intelligence-index",
+  "updated": "2026-12-16",
+  "note": "值为 AA Intelligence Index 得分（0-100，越高能力越强）；未收录的模型按 20 分兜底",
+  "models": {
+    "claude-fable-5-2": 65.0,
+    "gpt-6.3-astra": 64.0,
+    "gemini-4-neon": 62.0,
+    "gemini-4-carbon": 60.0,
+    "gemini-4-hydrogen": 54.0,
+    "gemini-4-hydrogen-free": 54.0,
+    "glm-5.4": 42.0,
+    "deepseek-flash": 40.6,
+    "deepseek-v4.1-flash": 40.6,
+    "deepseek-flash-free": 40.6,
+    "deepseek-flash-1214-free": 40.6,
+    "glm-5.3-flash": 28.0,
+    "deepseek-v4-pro": 23.0,
+    "qwen3.8-27b": 20.1
+  }
+}
