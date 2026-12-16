@@ -6,20 +6,30 @@
 <title>模型价格表</title>
 <link rel="icon" type="image/svg+xml" href="/favicon.svg">
 <link rel="apple-touch-icon" href="/apple-touch-icon.png">
+<script>
+  (function () {
+    var pref = 'system';
+    try { pref = localStorage.getItem('model-availability-theme') || 'system'; } catch (e) {}
+    if (pref !== 'light' && pref !== 'dark') pref = 'system';
+    var dark = pref === 'dark' || (pref === 'system' && window.matchMedia && window.matchMedia('(prefers-color-scheme: dark)').matches);
+    document.documentElement.setAttribute('data-theme', dark ? 'dark' : 'light');
+    document.documentElement.setAttribute('data-theme-pref', pref);
+  })();
+</script>
 <style>
   :root {
+    color-scheme: light;
     --bg: #f4f5f7; --panel: #ffffff; --panel-2: #fafafa; --border: #e5e7eb;
     --text: #111827; --muted: #6b7280; --code-bg: #f1f3f5;
     --green: #16a34a; --red: #dc2626; --amber: #d97706;
     --shadow: 0 1px 2px rgba(0,0,0,.04);
   }
-  @media (prefers-color-scheme: dark) {
-    :root {
-      --bg: #0f1115; --panel: #171a21; --panel-2: #1c2029; --border: #2a2f3a;
-      --text: #e5e7eb; --muted: #9ca3af; --code-bg: #232834;
-      --green: #22c55e; --red: #f87171; --amber: #fbbf24;
-      --shadow: 0 1px 2px rgba(0,0,0,.3);
-    }
+  :root[data-theme="dark"] {
+    color-scheme: dark;
+    --bg: #0f1115; --panel: #171a21; --panel-2: #1c2029; --border: #2a2f3a;
+    --text: #e5e7eb; --muted: #9ca3af; --code-bg: #232834;
+    --green: #22c55e; --red: #f87171; --amber: #fbbf24;
+    --shadow: 0 1px 2px rgba(0,0,0,.3);
   }
   * { box-sizing: border-box; }
   body {
@@ -39,6 +49,8 @@
     text-decoration: none; white-space: nowrap;
   }
   .navlink:hover, button:hover { border-color: var(--muted); }
+  #themeBtn { display: inline-flex; align-items: center; gap: 6px; box-shadow: var(--shadow); }
+  #themeBtn .theme-icon { font-size: 13px; line-height: 1; }
   button:disabled { opacity: .55; cursor: default; }
   button.primary { background: var(--text); color: var(--bg); border-color: var(--text); }
   .panel { background: var(--panel); border: 1px solid var(--border); border-radius: 12px; padding: 16px; margin-bottom: 16px; box-shadow: var(--shadow); }
@@ -75,7 +87,8 @@
     .wrap { padding: 16px 12px 40px; }
     h1 { font-size: 19px; }
     .sub { font-size: 11.5px; overflow-wrap: anywhere; }
-    .actions { width: 100%; }
+    .actions { width: 100%; flex-wrap: wrap; }
+    #themeBtn .theme-label { display: none; }
     .panel { padding: 12px; border-radius: 10px; margin-bottom: 12px; }
     .price-row { grid-template-columns: 1fr; gap: 4px; }
     .price-values { justify-content: flex-start; }
@@ -91,6 +104,7 @@
       <p class="sub" id="subtitle">正在加载价格…</p>
     </div>
     <div class="actions">
+      <button id="themeBtn" type="button" title="主题：跟随系统"><span class="theme-icon">◐</span><span class="theme-label">跟随系统</span></button>
       <a class="navlink" href="/">← 返回看板</a>
       <button class="primary" id="refreshBtn" type="button">刷新价格</button>
     </div>
@@ -197,6 +211,43 @@
     btn.disabled = false;
     btn.textContent = '刷新价格';
   });
+
+  const THEME_KEY = 'model-availability-theme';
+  const themeMq = window.matchMedia ? window.matchMedia('(prefers-color-scheme: dark)') : null;
+  function themePref() {
+    try {
+      const p = localStorage.getItem(THEME_KEY);
+      return p === 'light' || p === 'dark' ? p : 'system';
+    } catch (e) { return 'system'; }
+  }
+  function applyTheme() {
+    const pref = themePref();
+    const dark = pref === 'dark' || (pref === 'system' && themeMq && themeMq.matches);
+    document.documentElement.setAttribute('data-theme', dark ? 'dark' : 'light');
+    document.documentElement.setAttribute('data-theme-pref', pref);
+    const btn = $('#themeBtn');
+    if (btn) {
+      const icon = pref === 'light' ? '☀' : pref === 'dark' ? '☾' : '◐';
+      const label = pref === 'light' ? '浅色' : pref === 'dark' ? '深色' : '跟随系统';
+      btn.querySelector('.theme-icon').textContent = icon;
+      btn.querySelector('.theme-label').textContent = label;
+      btn.title = '主题：' + label + '（点击切换）';
+      btn.setAttribute('aria-label', '主题：' + label);
+    }
+  }
+  $('#themeBtn').addEventListener('click', () => {
+    const order = ['system', 'light', 'dark'];
+    const next = order[(order.indexOf(themePref()) + 1) % order.length];
+    try { localStorage.setItem(THEME_KEY, next); } catch (e) {}
+    applyTheme();
+  });
+  if (themeMq) {
+    const onMq = () => { if (themePref() === 'system') applyTheme(); };
+    if (themeMq.addEventListener) themeMq.addEventListener('change', onMq);
+    else if (themeMq.addListener) themeMq.addListener(onMq);
+  }
+  window.addEventListener('storage', (e) => { if (e.key === THEME_KEY) applyTheme(); });
+  applyTheme();
 
   load();
   setInterval(load, 30000);

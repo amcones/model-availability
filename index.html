@@ -6,8 +6,19 @@
 <title>模型可用性看板</title>
 <link rel="icon" type="image/svg+xml" href="/favicon.svg">
 <link rel="apple-touch-icon" href="/apple-touch-icon.png">
+<script>
+  (function () {
+    var pref = 'system';
+    try { pref = localStorage.getItem('model-availability-theme') || 'system'; } catch (e) {}
+    if (pref !== 'light' && pref !== 'dark') pref = 'system';
+    var dark = pref === 'dark' || (pref === 'system' && window.matchMedia && window.matchMedia('(prefers-color-scheme: dark)').matches);
+    document.documentElement.setAttribute('data-theme', dark ? 'dark' : 'light');
+    document.documentElement.setAttribute('data-theme-pref', pref);
+  })();
+</script>
 <style>
   :root {
+    color-scheme: light;
     --bg: #f4f5f7;
     --panel: #ffffff;
     --panel-2: #fafafa;
@@ -25,25 +36,24 @@
     --gray-soft: #eceef1;
     --shadow: 0 1px 2px rgba(0,0,0,.04);
   }
-  @media (prefers-color-scheme: dark) {
-    :root {
-      --bg: #0f1115;
-      --panel: #171a21;
-      --panel-2: #1c2029;
-      --border: #2a2f3a;
-      --text: #e5e7eb;
-      --muted: #9ca3af;
-      --code-bg: #232834;
-      --green: #22c55e;
-      --green-soft: #14311f;
-      --blue: #60a5fa;
-      --red: #f87171;
-      --red-soft: #3a1a1a;
-      --amber: #fbbf24;
-      --amber-soft: #3a2c10;
-      --gray-soft: #262b36;
-      --shadow: 0 1px 2px rgba(0,0,0,.3);
-    }
+  :root[data-theme="dark"] {
+    color-scheme: dark;
+    --bg: #0f1115;
+    --panel: #171a21;
+    --panel-2: #1c2029;
+    --border: #2a2f3a;
+    --text: #e5e7eb;
+    --muted: #9ca3af;
+    --code-bg: #232834;
+    --green: #22c55e;
+    --green-soft: #14311f;
+    --blue: #60a5fa;
+    --red: #f87171;
+    --red-soft: #3a1a1a;
+    --amber: #fbbf24;
+    --amber-soft: #3a2c10;
+    --gray-soft: #262b36;
+    --shadow: 0 1px 2px rgba(0,0,0,.3);
   }
   * { box-sizing: border-box; }
   body {
@@ -73,6 +83,8 @@
     box-shadow: var(--shadow); white-space: nowrap;
   }
   .navlink:hover { border-color: var(--muted); }
+  #themeBtn { display: inline-flex; align-items: center; gap: 6px; white-space: nowrap; box-shadow: var(--shadow); }
+  #themeBtn .theme-icon { font-size: 13px; line-height: 1; }
   .pill {
     display: inline-flex; align-items: center; gap: 6px;
     font-size: 12.5px; padding: 4px 10px; border-radius: 999px;
@@ -235,7 +247,8 @@
     h1 { font-size: 19px; }
     header { margin-bottom: 14px; gap: 10px; }
     .sub { font-size: 11.5px; overflow-wrap: anywhere; }
-    .actions { width: 100%; }
+    .actions { width: 100%; flex-wrap: wrap; }
+    #themeBtn .theme-label { display: none; }
     .cards { gap: 8px; }
     .card { padding: 11px 12px; border-radius: 10px; }
     .card .value { font-size: 20px; }
@@ -293,6 +306,7 @@
       <h1>模型可用性看板</h1>
     </div>
     <div class="actions">
+      <button id="themeBtn" type="button" title="主题：跟随系统"><span class="theme-icon">◐</span><span class="theme-label">跟随系统</span></button>
       <a class="navlink" href="/pricing">价格页 ↗</a>
       <span class="pill" id="statusPill"><i></i><span>加载中</span></span>
       <button class="primary" id="probeBtn" type="button">立即探测</button>
@@ -773,6 +787,43 @@
     for (const x of document.querySelectorAll('#ranges button')) x.classList.toggle('active', x === b);
     load();
   });
+
+  const THEME_KEY = 'model-availability-theme';
+  const themeMq = window.matchMedia ? window.matchMedia('(prefers-color-scheme: dark)') : null;
+  function themePref() {
+    try {
+      const p = localStorage.getItem(THEME_KEY);
+      return p === 'light' || p === 'dark' ? p : 'system';
+    } catch (e) { return 'system'; }
+  }
+  function applyTheme() {
+    const pref = themePref();
+    const dark = pref === 'dark' || (pref === 'system' && themeMq && themeMq.matches);
+    document.documentElement.setAttribute('data-theme', dark ? 'dark' : 'light');
+    document.documentElement.setAttribute('data-theme-pref', pref);
+    const btn = $('#themeBtn');
+    if (btn) {
+      const icon = pref === 'light' ? '☀' : pref === 'dark' ? '☾' : '◐';
+      const label = pref === 'light' ? '浅色' : pref === 'dark' ? '深色' : '跟随系统';
+      btn.querySelector('.theme-icon').textContent = icon;
+      btn.querySelector('.theme-label').textContent = label;
+      btn.title = '主题：' + label + '（点击切换）';
+      btn.setAttribute('aria-label', '主题：' + label);
+    }
+  }
+  $('#themeBtn').addEventListener('click', () => {
+    const order = ['system', 'light', 'dark'];
+    const next = order[(order.indexOf(themePref()) + 1) % order.length];
+    try { localStorage.setItem(THEME_KEY, next); } catch (e) {}
+    applyTheme();
+  });
+  if (themeMq) {
+    const onMq = () => { if (themePref() === 'system') applyTheme(); };
+    if (themeMq.addEventListener) themeMq.addEventListener('change', onMq);
+    else if (themeMq.addListener) themeMq.addListener(onMq);
+  }
+  window.addEventListener('storage', (e) => { if (e.key === THEME_KEY) applyTheme(); });
+  applyTheme();
 
   load();
   setInterval(() => {
