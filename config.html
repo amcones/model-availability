@@ -117,6 +117,14 @@
   .inline-checks { display: flex; flex-wrap: wrap; gap: 14px 18px; align-items: center; }
   .th-grid { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 12px 16px; margin-top: 2px; }
   .unit { color: var(--muted); font-size: 12px; margin-left: 4px; }
+  select { font: inherit; color: var(--text); background: var(--panel-2); border: 1px solid var(--border); border-radius: 8px; padding: 7px 10px; width: 100%; min-width: 0; }
+  .pcard { border: 1px solid var(--border); border-radius: 10px; padding: 12px; margin-top: 10px; background: var(--panel-2); }
+  .pcard-head { display: flex; justify-content: space-between; gap: 10px; flex-wrap: wrap; align-items: baseline; margin-bottom: 8px; }
+  .pcard-head b { font-size: 14px; }
+  .pcard-head .hint { font-size: 12px; color: var(--muted); }
+  .pcard .field-grid { gap: 10px 14px; }
+  .pcard code { font-size: 11.5px; word-break: break-all; }
+  .empty-note { color: var(--muted); font-size: 13px; padding: 8px 0; }
   .savebar {
     position: sticky; bottom: 0; z-index: 5;
     display: flex; justify-content: space-between; align-items: center; gap: 12px; flex-wrap: wrap;
@@ -158,8 +166,8 @@
 
   <section class="panel">
     <div class="panel-head">
-      <h2>Cherry Studio 连接状态</h2>
-      <span class="hint">自动检测数据目录、API 网关开关与网关密钥；远程部署只填网关地址和密钥时数据库可能显示未找到</span>
+      <h2>连接状态</h2>
+      <span class="hint">看板只通过 Cherry Studio 的 API 网关获取服务商与模型列表，不读取其数据库</span>
     </div>
     <div class="meta-grid" id="metaGrid"><div class="hint">读取中…</div></div>
     <div class="btn-row">
@@ -290,31 +298,32 @@
 
     <section class="panel">
       <div class="panel-head">
-        <h2>Cherry Studio 连接</h2>
-        <span class="hint">本机保持留空自动发现；连接局域网其他机器的 Cherry Studio 时填写远程网关地址与密钥</span>
+        <h2>API 网关</h2>
+        <span class="hint">Cherry Studio 的 API 网关地址与密钥；服务商和模型列表都从这里获取</span>
       </div>
       <div class="field-grid">
-        <div class="field full">
-          <label class="title" for="cherry_sqlite">Cherry Studio 数据库路径</label>
-          <input id="cherry_sqlite" name="cherry_sqlite" type="text" spellcheck="false">
-          <div class="desc">可填数据库文件或 Cherry Studio 的 <code>Data</code> 目录（支持已挂载的远程 SMB/NFS 目录）。用于只读读取网关密钥、服务商密钥与平台用量；网关离线时也会从该数据库补齐模型列表。留空自动检测；Docker 默认 <code>/cherrystudio/cherrystudio.sqlite</code>。</div>
-        </div>
-        <div class="field full">
-          <label class="title" for="cherry_db_sync_url">远程数据库快照地址<span class="opt">可选，跨机器部署</span></label>
-          <input id="cherry_db_sync_url" name="cherry_db_sync_url" type="text" spellcheck="false" placeholder="例如 http://192.168.88.176/api/db-snapshot">
-          <div class="desc">从局域网内另一台运行本看板的机器定时拉取精简数据库快照（使用网关密钥鉴权，每 60 秒检查一次），用于平台余额、本地用量与离线模型兜底；留空表示读取本地/挂载的数据库。</div>
-        </div>
         <div class="field">
           <label class="title" for="gateway_base">API 网关地址</label>
-          <input id="gateway_base" name="gateway_base" type="text" spellcheck="false" placeholder="自动检测">
-          <div class="desc">连接本机留空自动使用 <code>http://127.0.0.1:&lt;端口&gt;/v1</code>；连接局域网其他机器可填 <code>http://192.168.1.100:23333/v1</code>（对方需开启 API 网关并开启「允许其他设备通过局域网访问」）；Docker 默认 <code>http://host.docker.internal:23333/v1</code>。</div>
+          <input id="gateway_base" name="gateway_base" type="text" spellcheck="false" placeholder="http://127.0.0.1:23333/v1">
+          <div class="desc">例如 <code>http://atlas.local:23333/v1</code>。对方需开启 API 网关并开启「允许其他设备通过局域网访问」。Docker 访问本机可用 <code>http://host.docker.internal:23333/v1</code>。</div>
         </div>
         <div class="field">
-          <label class="title" for="gateway_api_key">网关密钥<span class="opt">可选，手动覆盖</span></label>
+          <label class="title" for="gateway_api_key">网关密钥</label>
           <input id="gateway_api_key" name="gateway_api_key" type="password" autocomplete="new-password" spellcheck="false">
-          <label class="check"><input type="checkbox" name="clear_gateway_api_key" id="clearGatewayKey"> 清除手动覆盖，改为自动读取 Cherry Studio 数据库</label>
-          <div class="desc">连接远程 Cherry Studio 且未挂载其数据目录时，请在这里填写对方的 API 网关密钥；本机部署留空即可自动读取。</div>
+          <label class="check"><input type="checkbox" name="clear_gateway_api_key" id="clearGatewayKey"> 清除已保存的网关密钥</label>
         </div>
+      </div>
+    </section>
+
+    <section class="panel">
+      <div class="panel-head">
+        <h2>服务商与密钥</h2>
+        <span class="hint">服务商列表来自网关；在这里为每个服务商填写它自己的 API 密钥，用于查询余额和价格</span>
+      </div>
+      <div id="providersBox"><div class="empty-note">读取中…</div></div>
+      <div class="desc" style="margin-top:10px">
+        密钥只保存在本机数据库中，不会在页面上回显，也不会出现在接口返回里。「类型」决定使用哪种余额查询方式；留空则尝试通用接口（兼容 One-API / New-API）。
+        还没出现服务商？先填好网关并点击上方「立即探测一轮」。
       </div>
     </section>
   </form>
@@ -329,7 +338,7 @@
 
   <footer>
     配置保存在本机 SQLite（与历史数据同一数据库文件）中；旧的 <code>telegram.json</code> 仍会作为默认值读取，配置页保存后以配置页为准。<br>
-    看板的模型探测依赖 Cherry Studio 正在运行并在「设置 → API 网关」开启服务；局域网部署时可连接远程 Cherry Studio，详见 README。
+    看板的模型探测依赖 Cherry Studio 正在运行并在「设置 → API 网关」开启服务。
   </footer>
 </div>
 
@@ -409,29 +418,11 @@
     const rows = [];
     const b = (ok, okText, badText) =>
       '<span class="badge ' + (ok ? 'ok' : 'bad') + '">' + esc(ok ? okText : badText) + '</span>';
-    rows.push('<div class="meta-row"><span>Cherry Studio 数据库</span><b>' +
-      (meta.cherry_sqlite_exists ? b(true, '已找到', '') : b(false, '', '未找到')) +
-      '<div class="hint">' + esc(meta.cherry_sqlite_effective || '') +
-      (meta.cherry_db_sync_url ? ' · 远程快照' + (meta.cherry_db_sync_last_ok ? '同步于 ' +
-        new Date(meta.cherry_db_sync_last_ok * 1000).toLocaleTimeString('zh-CN', { hour12: false }) : '等待同步') : '') +
-      '</div>' +
-      (meta.cherry_db_sync_error ? '<div class="hint" style="color:var(--red)">同步失败：' + esc(meta.cherry_db_sync_error) + '</div>' : '') +
-      '</b></div>');
-    let gwText = '未知';
-    let gwOk = false;
-    if (meta.cherry_gateway_enabled === true) { gwText = '已开启'; gwOk = true; }
-    else if (meta.cherry_gateway_enabled === false) { gwText = '未开启'; }
-    rows.push('<div class="meta-row"><span>Cherry Studio API 网关开关</span><b>' +
-      '<span class="badge ' + (gwOk ? 'ok' : 'bad') + '">' + esc(gwText) + '</span>' +
-      (meta.cherry_gateway_port ? '<div class="hint">端口 ' + esc(meta.cherry_gateway_port) +
-        (meta.cherry_gateway_host ? ' · 监听 ' + esc(meta.cherry_gateway_host) : '') +
-        ' · 局域网访问 ' + (meta.cherry_lan_http_enabled === true ? '已开启' :
-          meta.cherry_lan_http_enabled === false ? '未开启' : '未知') + '</div>' : '') +
-      '</b></div>');
-    rows.push('<div class="meta-row"><span>网关密钥</span><b>' +
-      (meta.gateway_key_available ? b(true, '可用', '') : b(false, '', '缺失')) +
-      '<div class="hint">' + (cfg.gateway_api_key_set ? '来源：配置页手动覆盖' : '来源：Cherry Studio 数据库 / 环境变量') + '</div></b></div>');
     rows.push('<div class="meta-row"><span>实际使用的网关地址</span><b>' + esc(meta.gateway_effective || '') + '</b></div>');
+    rows.push('<div class="meta-row"><span>网关密钥</span><b>' +
+      (meta.gateway_key_available ? b(true, '已填写', '') : b(false, '', '未填写')) + '</b></div>');
+    rows.push('<div class="meta-row"><span>已获取的模型</span><b>' + esc(meta.models_cached || 0) + ' 个 · ' +
+      esc((cfg.providers || []).length) + ' 个服务商</b></div>');
     rows.push('<div class="meta-row"><span>Telegram 通知</span><b>' +
       (meta.telegram_ready ? b(true, '已就绪', '') : '<span class="badge">未完整配置</span>') +
       (meta.telegram_config_file_exists ? '<div class="hint">检测到旧 telegram.json</div>' : '') +
@@ -440,23 +431,10 @@
 
     const banner = $('#statusBanner');
     let warn = '';
-    let tone = 'alert';
-    if (cfg.cherry_db_sync_url && meta.cherry_db_sync_error) {
-      warn = '远程数据库快照同步失败：' + esc(meta.cherry_db_sync_error) + '。将自动重试，请检查快照地址、对方服务是否运行以及网关密钥是否一致。';
-    } else if (!meta.cherry_sqlite_exists) {
-      if (cfg.gateway_base && cfg.gateway_key_available) {
-        warn = '未读取到 Cherry Studio 数据库（' + esc(meta.cherry_sqlite_effective) +
-          '）。已配置远程网关，模型探测与价格仍可使用；若需平台余额/本地用量，或在对方 Cherry Studio 离线时仍从数据库刷新模型列表，请在下方填写已挂载的远程 Data 目录路径。';
-      } else {
-        warn = '未找到 Cherry Studio 数据库（' + esc(meta.cherry_sqlite_effective) +
-          '）。请确认 Cherry Studio 已安装并启动过，或在下方「Cherry Studio 连接」中填写正确的数据库路径。';
-      }
-    } else if (meta.cherry_gateway_enabled === false) {
-      warn = '检测到 Cherry Studio 的 API 网关未开启。请打开 Cherry Studio → 设置 → API 网关（/app/api-gateway）启用服务，然后回到本页点击「测试网关连接」。';
-    } else if (meta.gateway_remote && meta.cherry_lan_http_enabled === false) {
-      warn = '目标 Cherry Studio 的 API 网关未开启「允许其他设备通过局域网访问」，局域网探测会被拒绝（HTTP 403）。请到运行 Cherry Studio 的机器打开「设置 → API 网关」，开启局域网访问并确认网关处于运行状态，然后点击「测试网关连接」。';
-    } else if (!meta.gateway_key_available) {
-      warn = '未能读取到网关密钥。请确认 Cherry Studio 的 API 网关已启用，或在下方手动填写网关密钥。';
+    if (!meta.gateway_key_available) {
+      warn = '还没有填写网关密钥。请在下方「API 网关」中填写地址和密钥并保存，然后点击「测试网关连接」。';
+    } else if (!(cfg.providers || []).length) {
+      warn = '还没有获取到任何服务商。请点击「立即探测一轮」，成功后服务商会出现在下方「服务商与密钥」中。';
     } else if (!meta.telegram_ready && cfg.telegram_enabled) {
       warn = 'Telegram 通知已启用，但 Bot Token 或 Chat ID 尚未填写完整。';
     } else {
@@ -466,8 +444,57 @@
       return;
     }
     banner.hidden = false;
-    banner.className = tone;
+    banner.className = 'alert';
     banner.innerHTML = warn;
+  }
+
+  let providerState = [];
+
+  function renderProviders(cfg) {
+    providerState = (cfg.providers || []).map((p) => ({ ...p }));
+    const box = $('#providersBox');
+    if (!providerState.length) {
+      box.innerHTML = '<div class="empty-note">暂无服务商。填写网关地址与密钥后点击「立即探测一轮」即可发现。</div>';
+      return;
+    }
+    const presets = cfg.provider_presets || {};
+    box.innerHTML = providerState.map((p, i) => {
+      const opts = Object.entries(presets).map(([k, v]) =>
+        '<option value="' + esc(k) + '"' + (k === (p.preset || '') ? ' selected' : '') + '>' + esc(v) + '</option>').join('');
+      const models = p.discovered
+        ? (p.models + ' 个模型' + (p.sample.length ? '：' + p.sample.map(esc).join('、') + (p.models > p.sample.length ? ' …' : '') : ''))
+        : '网关当前未返回该服务商的模型';
+      return '<div class="pcard" data-i="' + i + '">' +
+        '<div class="pcard-head"><b>' + esc(p.display_name) + '</b>' +
+        '<span class="hint">' + esc(models) + '</span></div>' +
+        '<div class="hint" style="margin-bottom:8px">ID：<code>' + esc(p.id) + '</code></div>' +
+        '<div class="field-grid">' +
+        '<div class="field"><label class="title">显示名称<span class="opt">可选</span></label>' +
+        '<input type="text" data-f="name" value="' + esc(p.name) + '" placeholder="' + esc(p.display_name) + '" spellcheck="false"></div>' +
+        '<div class="field"><label class="title">类型</label><select data-f="preset">' + opts + '</select></div>' +
+        '<div class="field"><label class="title">API 密钥</label>' +
+        '<input type="password" data-f="key" autocomplete="new-password" spellcheck="false" placeholder="' +
+        (p.key_set ? '已保存，留空保持不变' : '填写该服务商的 API Key') + '">' +
+        (p.key_set ? '<label class="check"><input type="checkbox" data-f="clear_key"> 清除已保存的密钥</label>' : '') + '</div>' +
+        '<div class="field"><label class="title">接口地址<span class="opt">可选</span></label>' +
+        '<input type="text" data-f="base" value="' + esc(p.base) + '" placeholder="例如 https://api.example.com/v1" spellcheck="false"></div>' +
+        '</div></div>';
+    }).join('');
+  }
+
+  function collectProviders() {
+    return Array.from(document.querySelectorAll('#providersBox .pcard')).map((card) => {
+      const base = providerState[Number(card.dataset.i)];
+      const get = (f) => card.querySelector('[data-f="' + f + '"]');
+      return {
+        id: base.id,
+        name: get('name').value,
+        preset: get('preset').value,
+        base: get('base').value,
+        key: get('key').value,
+        clear_key: !!(get('clear_key') && get('clear_key').checked),
+      };
+    });
   }
 
   function fill(cfg) {
@@ -481,8 +508,6 @@
     }
     form.elements.telegram_chat_ids.value = cfg.telegram_chat_ids || '';
     form.elements.gateway_base.value = cfg.gateway_base || '';
-    form.elements.cherry_sqlite.value = cfg.cherry_sqlite || '';
-    form.elements.cherry_db_sync_url.value = cfg.cherry_db_sync_url || '';
 
     const token = form.elements.telegram_bot_token;
     token.value = '';
@@ -494,15 +519,15 @@
 
     const gkey = form.elements.gateway_api_key;
     gkey.value = '';
-    gkey.placeholder = cfg.gateway_api_key_set ? '已手动覆盖，留空保持不变' : '留空自动读取 Cherry Studio 数据库';
+    gkey.placeholder = cfg.gateway_api_key_set ? '已保存，留空保持不变' : '填写 Cherry Studio 的 API 网关密钥';
     const clearKey = $('#clearGatewayKey');
     clearKey.checked = false;
     clearKey.disabled = !cfg.gateway_api_key_set;
     clearKey.parentElement.style.opacity = cfg.gateway_api_key_set ? '1' : '.55';
 
     const meta = cfg.meta || {};
-    form.elements.cherry_sqlite.placeholder = meta.cherry_sqlite_effective || '留空自动检测';
-    form.elements.gateway_base.placeholder = '自动：' + (meta.gateway_effective || 'http://127.0.0.1:23333/v1');
+    form.elements.gateway_base.placeholder = meta.gateway_effective || 'http://127.0.0.1:23333/v1';
+    renderProviders(cfg);
     renderMeta(meta, cfg);
   }
 
@@ -523,8 +548,7 @@
     for (const key of BOOL_FIELDS) payload[key] = form.elements[key].checked;
     payload.telegram_chat_ids = form.elements.telegram_chat_ids.value;
     payload.gateway_base = form.elements.gateway_base.value;
-    payload.cherry_sqlite = form.elements.cherry_sqlite.value;
-    payload.cherry_db_sync_url = form.elements.cherry_db_sync_url.value;
+    payload.providers = collectProviders();
     payload.telegram_bot_token = form.elements.telegram_bot_token.value;
     payload.clear_telegram_bot_token = form.elements.clear_telegram_bot_token.checked;
     payload.gateway_api_key = form.elements.gateway_api_key.value;

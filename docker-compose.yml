@@ -11,7 +11,6 @@ services:
       PORT: 8765
       AVAIL_DB: /data/availability.sqlite3
       TELEGRAM_CONFIG: /data/telegram.json
-      CHERRY_SQLITE: /cherrystudio/cherrystudio.sqlite
       GATEWAY_BASE: ${GATEWAY_BASE:-http://host.docker.internal:23333/v1}
       # 出站代理（TeamoRouter 价格/余额、Telegram 通知等需要时在 .env 里设置）
       # 使用独立变量名，避免误把宿主机 shell 里的 127.0.0.1 代理带进容器
@@ -26,8 +25,5 @@ services:
     volumes:
       # 历史数据与配置页设置（SQLite）
       - ./data:/data
-      # Cherry Studio 数据目录（只读挂载，用于读取网关密钥、服务商密钥与模型列表）
-      # 默认 macOS 路径；Linux / Windows 请在 .env 中设置 CHERRY_DATA_DIR
-      - ${CHERRY_DATA_DIR:-${HOME}/Library/Application Support/CherryStudio/Data}:/cherrystudio:ro
     extra_hosts:
       - "host.docker.internal:host-gateway"

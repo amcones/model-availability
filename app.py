@@ -6,7 +6,6 @@ max_tokens=1 的最小请求，把结果写入本地 SQLite，并提供一个网
 不同时段的可用性。只依赖 Python 标准库。
 """
 import hashlib
-import hmac
 import json
 import math
 import os
@@ -14,7 +13,6 @@ import re
 import sqlite3
 import statistics
 import sys
-import tempfile
 import threading
 import time
 import urllib.error
@@ -47,43 +45,8 @@ def _env_float(name, default):
         return default
 
 
-def _detect_cherry_sqlite():
-    """按环境变量 / 各系统默认位置查找 Cherry Studio 数据库。"""
-    env = (os.environ.get("CHERRY_SQLITE") or "").strip()
-    if env:
-        return Path(env).expanduser()
-    home = Path.home()
-    mac_cands = [
-        home / "Library/Application Support/CherryStudio/Data/cherrystudio.sqlite",
-        home / "Library/Application Support/cherrystudio/Data/cherrystudio.sqlite",
-    ]
-    linux_cands = [
-        home / ".config/CherryStudio/Data/cherrystudio.sqlite",
-        home / ".config/cherrystudio/Data/cherrystudio.sqlite",
-        home / ".config/CherryStudio/cherrystudio.sqlite",
-        home / ".config/cherrystudio/cherrystudio.sqlite",
-    ]
-    win_cands = []
-    appdata = os.environ.get("APPDATA")
-    if appdata:
-        win_cands = [
-            Path(appdata) / "CherryStudio/Data/cherrystudio.sqlite",
-            Path(appdata) / "CherryStudio/cherrystudio.sqlite",
-            Path(appdata) / "cherrystudio/Data/cherrystudio.sqlite",
-        ]
-    if sys.platform == "darwin":
-        cands = mac_cands + linux_cands + win_cands
-    elif os.name == "nt" or sys.platform.startswith("win"):
-        cands = win_cands + mac_cands + linux_cands
-    else:
-        cands = linux_cands + mac_cands + win_cands
-    for p in cands:
-        if p.exists():
-            return p
-    return cands[0]
 
 
-AI_DB = _detect_cherry_sqlite()  # 兼容旧引用；运行时请使用 get_ai_db()
 HOST = os.environ.get("HOST", "127.0.0.1")
 PORT = int(os.environ.get("PORT", "8765"))
 
@@ -97,8 +60,6 @@ CONFIG_SCHEMA = {
     "retention_days": {"type": "int", "min": 0, "max": 3650},
     "model_fail_threshold": {"type": "int", "min": 1, "max": 10},
     "gateway_base": {"type": "url"},
-    "cherry_sqlite": {"type": "path"},
-    "cherry_db_sync_url": {"type": "url"},
     "telegram_enabled": {"type": "bool"},
     "telegram_chat_ids": {"type": "chat_ids"},
     "telegram_notify_recovery": {"type": "bool"},
@@ -123,8 +84,7 @@ def _default_config():
         "model_fail_threshold": _env_int("MODEL_FAIL_THRESHOLD", 2),
         "gateway_base": (os.environ.get("GATEWAY_BASE") or "").strip().rstrip("/"),
         "gateway_api_key": "",
-        "cherry_sqlite": str(_detect_cherry_sqlite()),
-        "cherry_db_sync_url": "",
+        "providers": [],
         "telegram_enabled": False,
         "telegram_bot_token": "",
         "telegram_chat_ids": "",
@@ -137,13 +97,6 @@ def _default_config():
     }
 
 
-def _decode_pref(raw):
-    if raw is None:
-        return None
-    try:
-        return json.loads(raw)
-    except Exception:
-        return raw
 
 
 def _legacy_telegram_overlay():
@@ -248,8 +201,6 @@ _pricing_state = {"fetched_at": 0, "providers": []}
 _config_lock = threading.Lock()
 _config_cache = None
 _scheduler_wake = threading.Event()
-_db_sync_lock = threading.Lock()
-_db_sync_state = {"last_ok": 0, "last_error": None}
 
 # 本地回环请求不走代理，避免被代理软件截走；外部平台请求走环境变量里的代理
 _opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
@@ -351,7 +302,7 @@ def _read_db_settings():
         with db() as conn:
             for r in conn.execute("select key, value from settings"):
                 key = r["key"]
-                if key not in CONFIG_SCHEMA and key not in SECRET_CONFIG_KEYS:
+                if key not in CONFIG_SCHEMA and key not in SECRET_CONFIG_KEYS and key != "providers":
                     continue
                 try:
                     out[key] = json.loads(r["value"])
@@ -377,6 +328,9 @@ def get_config():
     cfg = _default_config()
     cfg.update(_legacy_telegram_overlay())
     for key, val in _read_db_settings().items():
+        if key == "providers":
+            cfg[key] = val if isinstance(val, list) else []
+            continue
         if key in SECRET_CONFIG_KEYS:
             cfg[key] = str(val or "")
             continue
@@ -389,294 +343,38 @@ def get_config():
     return dict(cfg)
 
 
-def _snapshot_path():
-    return DB_PATH.parent / "cherrystudio-snapshot.sqlite"
 
 
-def get_ai_db(cfg=None):
-    cfg = cfg or get_config()
-    if (cfg.get("cherry_db_sync_url") or "").strip():
-        sp = _snapshot_path()
-        if sp.exists():
-            return sp
-    p = str(cfg.get("cherry_sqlite") or "").strip()
-    if p:
-        path = Path(p).expanduser()
-        if path.is_dir():
-            path = path / "cherrystudio.sqlite"
-        return path
-    return _detect_cherry_sqlite()
 
 
-def build_cherry_db_snapshot():
-    """从 Cherry Studio 数据库导出看板所需的只读精简快照（不含聊天记录）。"""
-    src_path = get_ai_db()
-    src = sqlite3.connect(f"file:{src_path}?mode=ro", uri=True, timeout=5)
-    src.row_factory = sqlite3.Row
-    fd, tmp_name = tempfile.mkstemp(prefix="cherry-db-snapshot-", suffix=".sqlite3")
-    os.close(fd)
-    try:
-        dst = sqlite3.connect(tmp_name)
-        try:
-            dst.executescript(
-                """
-                CREATE TABLE preference (key TEXT PRIMARY KEY, value TEXT);
-                CREATE TABLE user_provider (
-                    provider_id TEXT, preset_provider_id TEXT, name TEXT,
-                    api_keys TEXT, endpoint_configs TEXT, is_enabled INTEGER
-                );
-                CREATE TABLE user_model (
-                    provider_id TEXT, model_id TEXT, name TEXT,
-                    capabilities TEXT, is_enabled INTEGER
-                );
-                CREATE TABLE ai_usage_record (
-                    provider_id TEXT, created_at INTEGER, total_tokens INTEGER,
-                    cost REAL, cost_currency TEXT
-                );
-                CREATE INDEX idx_usage_created ON ai_usage_record(created_at);
-                """
-            )
-            for r in src.execute(
-                "select key, value from preference where key like 'feature.api_gateway.%'"
-            ):
-                dst.execute(
-                    "insert or replace into preference(key, value) values(?,?)",
-                    (r["key"], r["value"]),
-                )
-            try:
-                for r in src.execute(
-                    "select provider_id, preset_provider_id, name, api_keys, endpoint_configs, is_enabled "
-                    "from user_provider"
-                ):
-                    dst.execute(
-                        "insert into user_provider values(?,?,?,?,?,?)",
-                        (
-                            r["provider_id"], r["preset_provider_id"], r["name"],
-                            r["api_keys"], r["endpoint_configs"], r["is_enabled"],
-                        ),
-                    )
-            except Exception:
-                pass
-            try:
-                for r in src.execute(
-                    "select provider_id, model_id, name, capabilities, is_enabled from user_model"
-                ):
-                    dst.execute(
-                        "insert into user_model values(?,?,?,?,?)",
-                        (
-                            r["provider_id"], r["model_id"], r["name"],
-                            r["capabilities"], r["is_enabled"],
-                        ),
-                    )
-            except Exception:
-                pass
-            try:
-                cutoff = int((time.time() - 2 * 86400) * 1000)
-                for r in src.execute(
-                    "select provider_id, created_at, total_tokens, cost, cost_currency "
-                    "from ai_usage_record where created_at >= ?",
-                    (cutoff,),
-                ):
-                    dst.execute(
-                        "insert into ai_usage_record values(?,?,?,?,?)",
-                        (
-                            r["provider_id"], r["created_at"], r["total_tokens"],
-                            r["cost"], r["cost_currency"],
-                        ),
-                    )
-            except Exception:
-                pass
-            dst.commit()
-        finally:
-            dst.close()
-        return Path(tmp_name).read_bytes()
-    finally:
-        src.close()
-        try:
-            os.remove(tmp_name)
-        except OSError:
-            pass
 
 
-def sync_cherry_db_snapshot():
-    """从局域网另一台看板拉取 Cherry Studio 精简数据库快照。返回是否有更新。"""
-    cfg = get_config()
-    url = (cfg.get("cherry_db_sync_url") or "").strip()
-    if not url:
-        return False
-    key = get_gateway_key(cfg)
-    if not key:
-        raise RuntimeError("缺少网关密钥，无法拉取远程数据库快照")
-    req = urllib.request.Request(
-        url,
-        headers={
-            "Authorization": "Bearer " + key,
-            "Accept": "application/octet-stream",
-            "User-Agent": "CherryModelAvailability/1.0",
-        },
-    )
-    with _opener.open(req, timeout=20) as r:
-        data = r.read(32 * 1024 * 1024 + 1)
-    if len(data) > 32 * 1024 * 1024:
-        raise RuntimeError("远程数据库快照超过 32MB 限制")
-    if not data.startswith(b"SQLite format 3\x00"):
-        raise RuntimeError("远程返回的不是有效的 SQLite 数据库")
-    sp = _snapshot_path()
-    sp.parent.mkdir(parents=True, exist_ok=True)
-    old_hash = None
-    if sp.exists():
-        try:
-            old_hash = hashlib.sha256(sp.read_bytes()).hexdigest()
-        except OSError:
-            old_hash = None
-    new_hash = hashlib.sha256(data).hexdigest()
-    if old_hash == new_hash:
-        return False
-    tmp = sp.with_name(sp.name + ".tmp")
-    tmp.write_bytes(data)
-    try:
-        os.chmod(tmp, 0o600)
-    except OSError:
-        pass
-    os.replace(tmp, sp)
-    if old_hash is None:
-        # 首次拿到数据库快照时，让平台余额与价格（如 AMD 需要 API Key）尽快重新拉取一次
-        with _quota_lock:
-            _quota_state["fetched_at"] = 0
-            _quota_state["fingerprint"] = None
-        with _pricing_lock:
-            _pricing_state["fetched_at"] = 0
-    return True
 
 
-def _run_db_snapshot_sync():
-    try:
-        sync_cherry_db_snapshot()
-        with _db_sync_lock:
-            _db_sync_state["last_ok"] = int(time.time())
-            _db_sync_state["last_error"] = None
-        return True
-    except Exception as e:
-        with _db_sync_lock:
-            _db_sync_state["last_error"] = str(e)[:200]
-        return False
 
 
-def cherry_db_sync_loop():
-    last_try = 0
-    while True:
-        try:
-            cfg = get_config()
-            url = (cfg.get("cherry_db_sync_url") or "").strip()
-            now = time.time()
-            if url and now - last_try >= 60:
-                last_try = now
-                if not _run_db_snapshot_sync():
-                    last_try = now - 45  # 失败后约 15 秒重试
-        except Exception:
-            pass
-        time.sleep(10)
 
 
-def read_cherry_info(cfg=None):
-    """只读读取 Cherry Studio 数据库：网关密钥/开关/端口与 provider 显示名。"""
-    cfg = cfg or get_config()
-    db_path = get_ai_db(cfg)
-    info = {
-        "db_path": str(db_path),
-        "db_ok": False,
-        "api_key": None,
-        "providers": {},
-        "gateway_enabled": None,
-        "gateway_host": "",
-        "gateway_port": 23333,
-        "lan_http_enabled": None,
-    }
-    try:
-        conn = sqlite3.connect(f"file:{db_path}?mode=ro", uri=True, timeout=3)
-        try:
-            prefs = {}
-            for row in conn.execute(
-                "select key, value from preference where key like 'feature.api_gateway.%'"
-            ):
-                prefs[row[0]] = _decode_pref(row[1])
-            info["db_ok"] = True
-            key = prefs.get("feature.api_gateway.api_key")
-            if key is not None:
-                key = str(key).strip().strip('"')
-                info["api_key"] = key or None
-            en = prefs.get("feature.api_gateway.enabled")
-            if isinstance(en, bool):
-                info["gateway_enabled"] = en
-            elif isinstance(en, str):
-                info["gateway_enabled"] = en.strip().lower() == "true"
-            host = prefs.get("feature.api_gateway.host")
-            if host:
-                info["gateway_host"] = str(host)
-            lan = prefs.get("feature.api_gateway.lan_http_enabled")
-            if isinstance(lan, bool):
-                info["lan_http_enabled"] = lan
-            elif isinstance(lan, str):
-                info["lan_http_enabled"] = lan.strip().lower() == "true"
-            port = prefs.get("feature.api_gateway.port")
-            try:
-                if port is not None:
-                    info["gateway_port"] = int(port)
-            except (TypeError, ValueError):
-                pass
-            providers = {}
-            for pid, name in conn.execute("select provider_id, name from user_provider"):
-                providers[pid] = name
-            info["providers"] = providers
-        finally:
-            conn.close()
-    except Exception:
-        pass
-    return info
 
 
-def read_cherry_config():
-    """兼容旧调用：返回 (网关密钥, provider 显示名)。"""
-    info = read_cherry_info()
-    return (info.get("api_key") or os.environ.get("CS_API_KEY")), info.get("providers") or {}
 
 
 def get_gateway_base(cfg=None):
     cfg = cfg or get_config()
     g = (cfg.get("gateway_base") or "").strip().rstrip("/")
-    if g:
-        return g
-    info = read_cherry_info(cfg)
-    port = info.get("gateway_port") or 23333
-    return f"http://127.0.0.1:{port}/v1"
+    return g or "http://127.0.0.1:23333/v1"
 
 
-def get_gateway_key(cfg=None, info=None):
+def get_gateway_key(cfg=None):
     cfg = cfg or get_config()
-    if cfg.get("gateway_api_key"):
-        return str(cfg["gateway_api_key"]).strip()
-    info = info or read_cherry_info(cfg)
-    return (info.get("api_key") or os.environ.get("CS_API_KEY") or "").strip()
+    return (str(cfg.get("gateway_api_key") or "") or os.environ.get("CS_API_KEY") or "").strip()
 
 
 def _gateway_error_hint(cfg, gateway):
-    info = read_cherry_info(cfg)
-    if not info.get("db_ok"):
-        if (cfg.get("gateway_base") or "").strip():
-            return (
-                f"无法连接网关（{gateway}）：请确认 Cherry Studio 正在运行并已开启 API 网关"
-                "（远程部署需允许局域网访问），或检查网关地址与密钥"
-            )
-        return (
-            f"无法读取 Cherry Studio 数据库（{info.get('db_path')}）：请确认 Cherry Studio 已安装并运行，"
-            "或在配置页填写正确的数据库路径"
-        )
-    if info.get("gateway_enabled") is False:
-        return "Cherry Studio 的 API 网关未开启：请打开 Cherry Studio → 设置 → API 网关 并启用服务"
     is_local = ("://127.0.0.1" in gateway) or ("://localhost" in gateway)
     if not is_local:
         return (
-            f"无法连接远程网关（{gateway}）：请确认目标机器的 Cherry Studio 正在运行并已开启 API 网关"
+            f"无法连接网关（{gateway}）：请确认目标机器上的 Cherry Studio 正在运行并已开启 API 网关"
             "（允许局域网访问），或检查网关地址与密钥"
         )
     return f"无法连接本地网关（{gateway}）：请确认 Cherry Studio 正在运行且已开启 API 网关"
@@ -757,125 +455,12 @@ def _num(s):
     return float(m.group(0)) if m else None
 
 
-def read_enabled_db_models(cfg=None):
-    """从 Cherry Studio 数据库读取已启用的聊天模型；网关离线时用于兜底模型列表。"""
-    out = []
-    try:
-        conn = sqlite3.connect(f"file:{get_ai_db(cfg)}?mode=ro", uri=True, timeout=3)
-        conn.row_factory = sqlite3.Row
-        try:
-            rows = conn.execute(
-                """
-                select m.provider_id, m.model_id, m.name, m.capabilities,
-                       p.name as provider_name
-                from user_model m
-                join user_provider p on p.provider_id = m.provider_id
-                where p.is_enabled = 1 and m.is_enabled = 1
-                order by p.name collate nocase, m.model_id collate nocase
-                """
-            ).fetchall()
-            for r in rows:
-                mid = f"{r['provider_id']}:{r['model_id']}"
-                caps = str(r["capabilities"] or "").lower().replace(" ", "")
-                low = (mid + " " + (r["name"] or "")).lower()
-                if any(x in caps for x in ('"embedding"', '"rerank"', '"image"', '"tts"', '"audio"')):
-                    continue
-                if any(x in low for x in ("embedding", "rerank", "reranker")):
-                    continue
-                out.append({
-                    "model_id": mid,
-                    "provider_id": r["provider_id"],
-                    "provider": r["provider_name"] or r["provider_id"],
-                    "model": r["model_id"],
-                })
-        finally:
-            conn.close()
-    except Exception:
-        pass
-    return out
 
 
-def read_enabled_providers():
-    """读取已启用且配置了模型的 provider 及其首个启用密钥（仅本机使用，不外传）。"""
-    out = []
-    try:
-        conn = sqlite3.connect(f"file:{get_ai_db()}?mode=ro", uri=True, timeout=3)
-        conn.row_factory = sqlite3.Row
-        try:
-            rows = conn.execute(
-                """
-                select p.provider_id, p.preset_provider_id, p.name, p.api_keys, p.endpoint_configs
-                from user_provider p
-                where p.is_enabled = 1
-                  and exists (
-                    select 1 from user_model m
-                    where m.provider_id = p.provider_id and m.is_enabled = 1
-                  )
-                order by p.name collate nocase
-                """
-            ).fetchall()
-            for r in rows:
-                key = None
-                try:
-                    for k in json.loads(r["api_keys"] or "[]"):
-                        if isinstance(k, dict) and k.get("isEnabled", True) and k.get("key"):
-                            key = k["key"]
-                            break
-                        if isinstance(k, str) and k:
-                            key = k
-                            break
-                except Exception:
-                    pass
-                base = ""
-                try:
-                    for cfg in json.loads(r["endpoint_configs"] or "{}").values():
-                        if isinstance(cfg, dict) and cfg.get("baseUrl"):
-                            base = cfg["baseUrl"]
-                            break
-                except Exception:
-                    pass
-                out.append({
-                    "id": r["provider_id"],
-                    "preset": r["preset_provider_id"] or r["provider_id"],
-                    "name": r["name"],
-                    "key": key,
-                    "base": base,
-                })
-        finally:
-            conn.close()
-    except Exception:
-        pass
-    return out
 
 
-def local_usage_today():
-    """今日（本地时区）Cherry Studio 本地记录的用量汇总。"""
-    lt = time.localtime()
-    start_ms = int(time.mktime((lt.tm_year, lt.tm_mon, lt.tm_mday, 0, 0, 0, 0, 0, -1))) * 1000
-    out = {}
-    try:
-        conn = sqlite3.connect(f"file:{get_ai_db()}?mode=ro", uri=True, timeout=3)
-        try:
-            for pid, n, tok, cost, cur in conn.execute(
-                """
-                select provider_id, count(*), coalesce(sum(total_tokens), 0),
-                       coalesce(sum(cost), 0), max(cost_currency)
-                from ai_usage_record where created_at >= ?
-                group by provider_id
-                """,
-                (start_ms,),
-            ):
-                out[pid] = {
-                    "requests": int(n or 0),
-                    "tokens": int(tok or 0),
-                    "cost": float(cost or 0),
-                    "currency": cur or "USD",
-                }
-        finally:
-            conn.close()
-    except Exception:
-        pass
-    return out
+
+
 
 
 def _fmt_money(value, currency=None):
@@ -910,7 +495,7 @@ TOPUP_LINKS = {
 
 
 def topup_for(p):
-    if "teamorouter.com" in (p.get("base") or "").lower():
+    if p.get("preset") == "teamorouter" or "teamorouter.com" in (p.get("base") or "").lower():
         return {"url": "https://teamorouter.com/dashboard", "label": "充值 / 控制台"}
     return TOPUP_LINKS.get(p.get("preset")) or TOPUP_LINKS.get(p.get("id"))
 
@@ -1181,9 +766,83 @@ def quota_generic(p):
     raise UnsupportedQuota("该平台未提供余额查询接口")
 
 
+PROVIDER_PRESETS = {
+    "": "自动识别 / 通用余额接口",
+    "deepseek": "DeepSeek",
+    "zhipu": "智谱",
+    "radeon-cloud": "AMD GPU Cloud",
+    "teamorouter": "TeamoRouter",
+}
+PRESET_DEFAULT_NAMES = {"deepseek": "DeepSeek", "zhipu": "智谱", "radeon-cloud": "AMD GPU Cloud"}
+PRESET_DEFAULT_BASE = {"teamorouter": "https://api.teamorouter.com/v1"}
+
+
+def discovered_providers():
+    """从已缓存的网关模型列表中汇总服务商（模型 ID 形如 `服务商ID:模型`）。"""
+    out = {}
+    try:
+        with db() as conn:
+            rows = conn.execute(
+                "select provider_id, model, owned_by from models order by model collate nocase"
+            ).fetchall()
+    except Exception:
+        return out
+    for r in rows:
+        pid = r["provider_id"]
+        if not pid:
+            continue
+        d = out.setdefault(pid, {"models": 0, "owned_by": [], "sample": []})
+        d["models"] += 1
+        ob = r["owned_by"]
+        if ob and ob not in d["owned_by"]:
+            d["owned_by"].append(ob)
+        if len(d["sample"]) < 3:
+            d["sample"].append(r["model"])
+    return out
+
+
+def _configured_provider_map(cfg=None):
+    cfg = cfg or get_config()
+    out = {}
+    for item in cfg.get("providers") or []:
+        if isinstance(item, dict) and item.get("id"):
+            out[str(item["id"])] = item
+    return out
+
+
+def provider_display_name(pid, configured=None, owned_by=None):
+    c = (configured or {}).get(pid) or {}
+    if c.get("name"):
+        return str(c["name"])
+    if pid in PRESET_DEFAULT_NAMES:
+        return PRESET_DEFAULT_NAMES[pid]
+    if owned_by:
+        return "/".join(owned_by[:2]) + " · " + pid[:8]
+    return pid[:8] if len(pid) > 24 else pid
+
+
+def read_enabled_providers():
+    """网关发现的服务商 + 配置页填写的服务商信息（名称 / 类型 / 地址 / 密钥）。"""
+    cfg = get_config()
+    configured = _configured_provider_map(cfg)
+    found = discovered_providers()
+    out = []
+    for pid in sorted(set(found) | set(configured)):
+        c = configured.get(pid) or {}
+        preset = str(c.get("preset") or (pid if pid in PRESET_DEFAULT_NAMES else ""))
+        out.append({
+            "id": pid,
+            "preset": preset or pid,
+            "name": provider_display_name(pid, configured, (found.get(pid) or {}).get("owned_by")),
+            "key": (str(c.get("key") or "") or None),
+            "base": str(c.get("base") or PRESET_DEFAULT_BASE.get(preset, "")),
+        })
+    out.sort(key=lambda p: p["name"].lower())
+    return out
+
+
 def build_quotas():
     providers = read_enabled_providers()
-    local = local_usage_today()
     now = int(time.time())
 
     def fetch(p):
@@ -1191,14 +850,14 @@ def build_quotas():
             preset = p.get("preset") or p["id"]
             base = (p.get("base") or "").lower()
             if not p.get("key"):
-                r = quota_entry(p, "unknown", "剩余用量", "—", "托管或本地服务，无余额接口", status="unsupported")
+                r = quota_entry(p, "unknown", "剩余用量", "—", "未在配置页填写该服务商的密钥", status="unsupported")
             elif preset == "deepseek":
                 r = quota_deepseek(p)
             elif preset == "zhipu":
                 r = quota_zhipu(p)
             elif preset == "radeon-cloud":
                 r = quota_amd(p)
-            elif "teamorouter.com" in base:
+            elif preset == "teamorouter" or "teamorouter.com" in base:
                 r = quota_teamorouter(p)
             else:
                 r = quota_generic(p)
@@ -1206,7 +865,6 @@ def build_quotas():
             r = quota_entry(p, "unknown", "剩余用量", "—", str(e) or "该平台未提供余额查询接口", status="unsupported")
         except Exception as e:
             r = quota_entry(p, "unknown", "剩余用量", "—", "获取失败", status="error", error=str(e)[:200])
-        r["local"] = local.get(p["id"])
         r["updated_at"] = now
         return r
 
@@ -1217,7 +875,7 @@ def build_quotas():
 def _quota_fingerprint():
     """已启用服务商（含名称/密钥尾号/接口地址）的指纹，用于发现服务商增删改。"""
     return tuple(sorted(
-        (p["id"], p["name"], p.get("preset") or "", (p.get("key") or "")[-6:], p.get("base") or "")
+        (p["id"], p["name"], p.get("preset") or "", hashlib.sha256((p.get("key") or "").encode()).hexdigest()[:12], p.get("base") or "")
         for p in read_enabled_providers()
     ))
 
@@ -1297,6 +955,55 @@ def _prune_old_probes():
         return cur.rowcount or 0
 
 
+def _normalize_providers(raw):
+    """校验配置页提交的服务商列表；密钥留空表示保持原值，clear_key 表示清除。"""
+    if not isinstance(raw, list):
+        raise ValueError("服务商配置需为列表")
+    if len(raw) > 200:
+        raise ValueError("服务商数量过多")
+    old = _configured_provider_map()
+    out, seen = [], set()
+    for item in raw:
+        if not isinstance(item, dict):
+            raise ValueError("服务商配置格式错误")
+        pid = str(item.get("id") or "").strip()
+        if not pid or len(pid) > 200:
+            raise ValueError("服务商 ID 无效")
+        if pid in seen:
+            continue
+        seen.add(pid)
+        name = str(item.get("name") or "").strip()[:80]
+        preset = str(item.get("preset") or "").strip()
+        if preset not in PROVIDER_PRESETS:
+            raise ValueError(f"服务商 {pid[:8]} 的类型无效")
+        base = str(item.get("base") or "").strip().rstrip("/")
+        if base and not re.match(r"^https?://[^\s]+$", base):
+            raise ValueError(f"服务商 {name or pid[:8]} 的接口地址需以 http:// 或 https:// 开头")
+        key = str(item.get("key") or "").strip()
+        if len(key) > 500:
+            raise ValueError("密钥过长")
+        if item.get("clear_key"):
+            key = ""
+        elif not key:
+            key = str((old.get(pid) or {}).get("key") or "")
+        if not (name or preset or base or key):
+            continue
+        out.append({"id": pid, "name": name, "preset": preset, "base": base, "key": key})
+    return out
+
+
+def _apply_provider_names(providers):
+    """把配置页的服务商名称同步到已缓存的模型记录，页面立即显示新名称。"""
+    configured = {p["id"]: p for p in providers}
+    found = discovered_providers()
+    with db() as conn:
+        for pid, d in found.items():
+            conn.execute(
+                "update models set provider=? where provider_id=?",
+                (provider_display_name(pid, configured, d["owned_by"]), pid),
+            )
+
+
 def apply_config_updates(payload):
     """校验并保存配置页提交的 JSON，返回 (updates, errors)。"""
     if not isinstance(payload, dict):
@@ -1321,6 +1028,11 @@ def apply_config_updates(payload):
         gkey = payload.get("gateway_api_key")
         if isinstance(gkey, str) and gkey.strip():
             updates["gateway_api_key"] = gkey.strip()
+    if "providers" in payload:
+        try:
+            updates["providers"] = _normalize_providers(payload["providers"])
+        except ValueError as e:
+            errors["providers"] = str(e)
     if errors:
         return {}, errors
     now = int(time.time())
@@ -1332,12 +1044,14 @@ def apply_config_updates(payload):
                 (k, json.dumps(v, ensure_ascii=False), now),
             )
     invalidate_config_cache()
-    if any(k in updates for k in ("gateway_base", "gateway_api_key", "cherry_sqlite", "cherry_db_sync_url")):
+    if any(k in updates for k in ("gateway_base", "gateway_api_key", "providers")):
         with _quota_lock:
             _quota_state["fetched_at"] = 0
             _quota_state["fingerprint"] = None
-    if "cherry_db_sync_url" in updates:
-        threading.Thread(target=_run_db_snapshot_sync, daemon=True).start()
+        with _pricing_lock:
+            _pricing_state["fetched_at"] = 0
+    if "providers" in updates:
+        _apply_provider_names(updates["providers"])
     _fetch_limiter.wake()
     if "retention_days" in updates:
         try:
@@ -1350,7 +1064,6 @@ def apply_config_updates(payload):
 
 def public_config(cfg=None):
     cfg = cfg or get_config()
-    info = read_cherry_info(cfg)
     out = dict(cfg)
     out["telegram_bot_token"] = ""
     out["gateway_api_key"] = ""
@@ -1362,20 +1075,31 @@ def public_config(cfg=None):
     except Exception:
         gw_host = ""
     gateway_remote = gw_host not in ("", "127.0.0.1", "localhost", "::1", "host.docker.internal")
+    configured = _configured_provider_map(cfg)
+    found = discovered_providers()
+    rows = []
+    for pid in sorted(set(found) | set(configured), key=lambda x: provider_display_name(x, configured, (found.get(x) or {}).get("owned_by")).lower()):
+        c = configured.get(pid) or {}
+        d = found.get(pid) or {}
+        rows.append({
+            "id": pid,
+            "name": c.get("name") or "",
+            "display_name": provider_display_name(pid, configured, d.get("owned_by")),
+            "preset": c.get("preset") or (pid if pid in PRESET_DEFAULT_NAMES else ""),
+            "base": c.get("base") or "",
+            "key_set": bool(c.get("key")),
+            "models": d.get("models", 0),
+            "owned_by": d.get("owned_by", []),
+            "sample": d.get("sample", []),
+            "discovered": pid in found,
+        })
+    out["providers"] = rows
+    out["provider_presets"] = PROVIDER_PRESETS
     out["meta"] = {
-        "cherry_sqlite_effective": info.get("db_path"),
-        "cherry_sqlite_exists": bool(info.get("db_ok")),
-        "cherry_gateway_enabled": info.get("gateway_enabled"),
-        "cherry_gateway_host": info.get("gateway_host") or "",
-        "cherry_gateway_port": info.get("gateway_port"),
-        "cherry_lan_http_enabled": info.get("lan_http_enabled"),
-        "cherry_gateway_key_found": bool(info.get("api_key")),
         "gateway_effective": gateway_effective,
         "gateway_remote": gateway_remote,
-        "gateway_key_available": bool(get_gateway_key(cfg, info)),
-        "cherry_db_sync_url": cfg.get("cherry_db_sync_url") or "",
-        "cherry_db_sync_last_ok": _db_sync_state["last_ok"],
-        "cherry_db_sync_error": _db_sync_state["last_error"],
+        "gateway_key_available": bool(get_gateway_key(cfg)),
+        "models_cached": sum(d["models"] for d in found.values()),
         "telegram_ready": _telegram_ready(load_telegram_config(cfg)),
         "telegram_config_file": str(TELEGRAM_CONFIG),
         "telegram_config_file_exists": TELEGRAM_CONFIG.exists(),
@@ -1385,17 +1109,10 @@ def public_config(cfg=None):
 
 def test_gateway_connection():
     cfg = get_config()
-    info = read_cherry_info(cfg)
     gateway = get_gateway_base(cfg)
-    key = get_gateway_key(cfg, info)
+    key = get_gateway_key(cfg)
     if not key:
-        hint = _gateway_error_hint(cfg, gateway)
-        return {
-            "ok": False,
-            "gateway": gateway,
-            "error": hint if not info.get("db_ok") else
-            "未找到 API 网关密钥：请在 Cherry Studio 中开启 API 网关，或在上方手动填写网关密钥",
-        }
+        return {"ok": False, "gateway": gateway, "error": "未填写网关密钥：请在下方「API 网关」中填写 Cherry Studio 的 API 网关密钥"}
     try:
         models = fetch_models(key, gateway)
         return {"ok": True, "gateway": gateway, "models": len(models)}
@@ -1972,9 +1689,8 @@ def run_probe(reason="scheduled"):
     try:
         cfg = get_config()
         gateway = get_gateway_base(cfg)
-        info = read_cherry_info(cfg)
-        key = get_gateway_key(cfg, info)
-        providers = info.get("providers") or {}
+        key = get_gateway_key(cfg)
+        configured = _configured_provider_map(cfg)
         workers = max(1, min(32, int(cfg.get("probe_workers") or 6)))
         timeout = float(cfg.get("probe_timeout_seconds") or 45)
         retention_days = int(cfg.get("retention_days") or 0)
@@ -1989,7 +1705,6 @@ def run_probe(reason="scheduled"):
             else:
                 gw_err = "本地网关不可达: " + msg
 
-        fallback_models = read_enabled_db_models(cfg) if listed is None else []
         with db() as conn:
             if listed is not None:
                 seen = set()
@@ -1999,7 +1714,7 @@ def run_probe(reason="scheduled"):
                         continue
                     seen.add(mid)
                     pid, _, mname = mid.partition(":")
-                    pname = providers.get(pid) or m.get("owned_by") or pid
+                    pname = provider_display_name(pid, configured, [m.get("owned_by")] if m.get("owned_by") else None)
                     conn.execute(
                         """
                         insert into models(model_id, provider_id, provider, model, owned_by, first_seen, last_seen)
@@ -2011,7 +1726,7 @@ def run_probe(reason="scheduled"):
                         (mid, pid, pname, mname or mid, m.get("owned_by") or "", int(time.time()), int(time.time())),
                     )
                 model_ids = list(seen)
-                # 网关成功返回模型列表时，清理已经从 Cherry Studio 删除/停用的模型，
+                # 网关成功返回模型列表时，清理已从网关消失（删除/停用）的模型，
                 # 避免它们继续出现在状态表、小时矩阵和时间线上
                 if seen:
                     marks = ",".join("?" for _ in seen)
@@ -2029,23 +1744,7 @@ def run_probe(reason="scheduled"):
                             [("model:" + s,) for s in stale],
                         )
             else:
-                # Cherry Studio 网关离线：优先保留已缓存的模型列表；
-                # 若数据库可读（本机或挂载的远程数据目录），也从 user_model 补充/刷新模型信息
-                now_ts = int(time.time())
-                for m in fallback_models:
-                    conn.execute(
-                        """
-                        insert into models(model_id, provider_id, provider, model, owned_by, first_seen, last_seen)
-                        values(?,?,?,?,?,?,?)
-                        on conflict(model_id) do update set
-                            provider_id=excluded.provider_id, provider=excluded.provider,
-                            model=excluded.model, last_seen=excluded.last_seen
-                        """,
-                        (
-                            m["model_id"], m["provider_id"], m["provider"], m["model"],
-                            "", now_ts, now_ts,
-                        ),
-                    )
+                # 网关离线：沿用已缓存的模型列表
                 model_ids = [
                     r["model_id"]
                     for r in conn.execute(
@@ -2094,7 +1793,6 @@ def scheduler():
     threading.Thread(target=refresh_quotas, daemon=True).start()
     threading.Thread(target=refresh_pricing, daemon=True).start()
     threading.Thread(target=telegram_bot_loop, daemon=True).start()
-    threading.Thread(target=cherry_db_sync_loop, daemon=True).start()
     run_probe("startup")
     while True:
         interval = max(30, int(get_config().get("probe_interval_seconds") or 600))
@@ -2676,19 +2374,6 @@ class Handler(BaseHTTPRequestHandler):
         elif u.path == "/api/config":
             body = json.dumps(public_config(), ensure_ascii=False).encode()
             self._send(200, body, "application/json; charset=utf-8")
-        elif u.path == "/api/db-snapshot":
-            auth = self.headers.get("Authorization") or ""
-            token = auth[7:].strip() if auth.lower().startswith("bearer ") else ""
-            expected = get_gateway_key()
-            if not expected or not token or not hmac.compare_digest(token, expected):
-                self._send(401, b'{"error":"unauthorized"}', "application/json; charset=utf-8")
-                return
-            try:
-                data = build_cherry_db_snapshot()
-                self._send(200, data, "application/octet-stream")
-            except Exception as e:
-                body = json.dumps({"error": str(e)[:200]}, ensure_ascii=False).encode()
-                self._send(500, body, "application/json; charset=utf-8")
         elif u.path == "/api/data":
             hours = parse_qs(u.query).get("hours", ["24"])[0]
             body = json.dumps(build_data(hours), ensure_ascii=False).encode()

@@ -9,7 +9,6 @@ server.log
 server.pid
 telegram.json
 data/
-cherrystudio-data/
 README.md
 start.sh
 stop.sh

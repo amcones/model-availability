@@ -5,7 +5,6 @@ ENV PYTHONUNBUFFERED=1 \
     PORT=8765 \
     AVAIL_DB=/data/availability.sqlite3 \
     TELEGRAM_CONFIG=/data/telegram.json \
-    CHERRY_SQLITE=/cherrystudio/cherrystudio.sqlite \
     PRICING_FILE=/app/pricing.json \
     CAPABILITY_FILE=/app/capability.json
 

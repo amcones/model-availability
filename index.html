@@ -699,13 +699,6 @@
     const supported = q.providers.filter((p) => p.status !== 'unsupported');
     const unsupported = q.providers.filter((p) => p.status === 'unsupported');
     grid.innerHTML = supported.map((p) => {
-      const local = p.local;
-      let foot = '';
-      if (local && local.requests) {
-        foot = '今日本地估算 ' + local.requests + ' 次' +
-          (local.tokens ? ' · ' + fmtTok(local.tokens) + ' tokens' : '') +
-          (local.cost ? ' · ≈$' + Number(local.cost).toFixed(4) : '');
-      }
       const details = (p.details || []).map((d) =>
         '<div class="qrow"><span title="' + esc(d.label) + '">' + esc(d.label) + '</span><b>' + esc(d.value) + '</b></div>'
       ).join('');
@@ -728,19 +721,16 @@
         '<div class="qsub">' + esc(p.sub || '') + '</div>' + bar +
         (p.error ? '<div class="qerr">' + esc(p.error) + '</div>' : '') +
         '<div class="qdetails">' + details + '</div>' +
-        (foot ? '<div class="qfoot">' + esc(foot) + '</div>' : '') +
       '</div>';
     }).join('');
     if (unsupported.length) {
       others.innerHTML = '其他已启用平台：' + unsupported.map((p) => {
-        const local = p.local;
-        const tail = local && local.requests ? '（今日本地记录 ' + local.requests + ' 次）' : '';
         const link = p.topup_url
           ? ' <a class="qtopup" href="' + esc(p.topup_url) + '" target="_blank" rel="noopener noreferrer">' +
             esc(p.topup_label || '去充值') + ' ↗</a>'
           : '';
-        return esc(p.name) + link + tail;
-      }).join('、') + ' —— 这些平台未提供余额查询接口。';
+        return esc(p.name) + link;
+      }).join('、') + ' —— 未填写密钥或平台未提供余额查询接口，可在配置页「服务商与密钥」中设置。';
     } else {
       others.textContent = '';
     }
