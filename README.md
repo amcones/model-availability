@@ -1,10 +1,10 @@
 # 模型可用性看板
 
-本地小服务：定时通过 Cherry Studio 的本地 API 网关给每个已启用模型发一条 `max_tokens=1` 的最小请求，把结果记录到本机 SQLite，并用网页展示不同时段的可用性；同时采集各平台的余额/剩余额度、实时价格与综合推荐。只依赖 Python 3 标准库。
+轻量小服务：定时通过 Cherry Studio 的 API 网关给每个已启用模型发一条 `max_tokens=1` 的最小请求，把结果记录到本地 SQLite，并用网页展示不同时段的可用性；同时采集各平台的余额/剩余额度、实时价格与综合推荐。只依赖 Python 3 标准库。
 
 ## 开箱即用（Cherry Studio 用户）
 
-前提：这台机器已安装并运行 Cherry Studio，其余配置基本可自动发现。
+前提：待连接的机器已安装并运行 Cherry Studio，其余配置基本可自动发现。
 
 1. **确认 Cherry Studio 已开启 API 网关**：打开 Cherry Studio 的 API 网关页面（`设置 → API 网关`，路由 `/settings/api-gateway` 或 `/app/api-gateway`）并启用服务。看板会自动读取网关端口和密钥，无需手动填写。
 2. **启动看板**：
@@ -24,10 +24,13 @@
 
 ## 访问
 
-- 域名访问：<http://Atlas.local>（监听 80 端口，URL 无需带端口；`Atlas.local` 是本机 Bonjour/mDNS 主机名，局域网内同一网段设备可直接解析）
-- 服务监听 `0.0.0.0:80`；本机局域网 IP 为 `192.168.88.171` / `192.168.88.176`（仅作兼容，无需输入 IP）
-- 对不支持 mDNS 的设备，可在路由器 DNS 或该设备的 hosts 里把任意自定义域名解析到上面的局域网 IP，效果相同
-- 如果本机或浏览器的代理没有绕过 `*.local` / `192.168.*`，访问域名可能返回 502；目前已将 `Atlas.local`（及 `*.local`、`192.168.0.0/16`）加入 macOS 系统代理例外（Wi-Fi 与 USB 局域网服务）、shell 的 `proxy()` 函数（`no_proxy`/`NO_PROXY`）、LaunchAgent 的 `NO_PROXY`，以及 Cherry Studio 的 `app.proxy.bypass_rules`（需重启 Cherry Studio 后在内置浏览器生效）
+- **本机访问**：默认监听 `127.0.0.1:8765`，打开 <http://127.0.0.1:8765>（端口可用 `PORT` 环境变量修改）
+- **局域网访问**：启动时设置 `HOST=0.0.0.0`（例如 `HOST=0.0.0.0 PORT=8765 python3 app.py`），其他设备通过 `http://<部署机器IP>:8765` 访问；Docker 部署默认已映射端口
+- **域名访问（可选）**：
+  - 可使用 Bonjour/mDNS 主机名 `<主机名>.local`（取决于部署机器系统与网络环境）
+  - 或在路由器 DNS / 设备 hosts 中把自定义域名解析到部署机器 IP
+  - 如需 URL 不带端口，可把 `PORT` 设为 `80`，或通过反向代理转发到服务端口
+- **代理例外**：如果浏览器、系统代理或 Cherry Studio 内置浏览器没有绕过 `.local` / 局域网网段，访问时可能失败或返回 502。请将 `localhost,127.0.0.1,*.local,<局域网网段>` 加入系统代理、浏览器、Shell 的 `no_proxy`/`NO_PROXY`（以及 Cherry Studio 的代理绕过设置，部分版本需重启 Cherry Studio 后生效）
 
 ## Docker 部署
 
@@ -48,7 +51,7 @@ docker compose up -d --build
 
 - 访问：<http://localhost:8765>，配置页 <http://localhost:8765/config>（Telegram Bot Token 等直接在配置页填写，无需提前准备文件）
 - 数据持久化：宿主机 `./data` 挂载到容器 `/data`（`availability.sqlite3` 内同时保存历史数据与配置页设置）
-- 容器通过 `host.docker.internal:23333` 访问宿主机上的 Cherry Studio 本地 API 网关（需 Cherry Studio 正在运行并开启 API 网关）
+- 容器通过 `host.docker.internal:23333` 访问宿主机上的 Cherry Studio API 网关（需 Cherry Studio 正在运行并开启 API 网关）
 - 若容器无法连接网关：检查 Cherry Studio 的 API 网关是否仅监听 `127.0.0.1`（需允许局域网访问 / 监听 `0.0.0.0`），或在配置页把网关地址改为可访问的宿主机地址；Linux 上使用 `host-gateway` 时尤其需要网关监听非回环地址
 - 修改代码或配置后：`docker compose up -d --build`
 
@@ -61,7 +64,7 @@ docker run -d --name model-availability --restart unless-stopped \
   --add-host=host.docker.internal:host-gateway \
   -e GATEWAY_BASE=http://host.docker.internal:23333/v1 \
   -v "$PWD/data:/data" \
-  -v "$HOME/Library/Application Support/CherryStudio/Data:/cherrystudio:ro" \
+  -v "<Cherry Studio 数据目录>:/cherrystudio:ro" \
   model-availability
 ```
 
@@ -69,7 +72,7 @@ docker run -d --name model-availability --restart unless-stopped \
 
 - 挂载 Cherry Studio 数据目录后无需手动提供 `CS_API_KEY`，网关密钥会自动从数据库读取；未挂载时需要在配置页手动填写网关密钥，平台余额等依赖 Cherry Studio 本地数据库的功能会降级为空
 - 旧版 `telegram.json` 仍兼容：可放在宿主机 `./data/telegram.json`（即容器内 `/data/telegram.json`），但推荐直接在配置页配置
-- 容器内不做代理绕过设置时，如果宿主机代理监听 `127.0.0.1:7897`，在 compose `.env` 里设置 `DOCKER_HTTP_PROXY=http://host.docker.internal:7897` 即可让容器走宿主机代理
+- 如果容器内访问外网需要走宿主机代理，在 compose `.env` 里设置 `DOCKER_HTTP_PROXY=http://host.docker.internal:<代理端口>` 即可让容器走宿主机代理（代理需监听宿主机可供 Docker 访问的地址）
 - 其余环境变量（`PROBE_INTERVAL_SECONDS`、`QUOTA_TTL_SECONDS`、`PRICING_TTL_SECONDS` 等）见下方「数据与配置」
 
 ## 局域网部署 / 连接其他机器的 Cherry Studio
@@ -121,27 +124,65 @@ docker run -d --name model-availability --restart unless-stopped \
 
 > 配置页与接口与看板一样没有登录鉴权，只应在可信局域网内使用。
 
-## 开机自启动（LaunchAgent）
+## 开机自启动（macOS LaunchAgent，可选）
 
-已安装 `~/Library/LaunchAgents/com.local.model-availability.plist`，用户登录后自动启动，崩溃自动拉起。常用命令：
+服务不依赖 LaunchAgent；在 Linux 等系统可使用 systemd、supervisor 或 Docker `restart: unless-stopped`。macOS 上如需开机自启，可创建 `~/Library/LaunchAgents/<label>.plist`（`<label>` 可自定义，例如 `com.local.model-availability`），示例模板：
 
-```zsh
-launchctl print  gui/$(id -u)/com.local.model-availability     # 查看状态
-launchctl kickstart -k gui/$(id -u)/com.local.model-availability # 重启
-launchctl bootout gui/$(id -u)/com.local.model-availability    # 停止并卸载
-launchctl bootstrap gui/$(id -u) ~/Library/LaunchAgents/com.local.model-availability.plist # 重新加载
-./start.sh    # 等价于启动（已安装时走 launchd）
-./stop.sh     # 停止并卸载 LaunchAgent
+```xml
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+  <key>Label</key>
+  <string>com.local.model-availability</string>
+  <key>ProgramArguments</key>
+  <array>
+    <string>/usr/bin/python3</string>
+    <string>-u</string>
+    <string>/path/to/model-availability/app.py</string>
+  </array>
+  <key>WorkingDirectory</key>
+  <string>/path/to/model-availability</string>
+  <key>EnvironmentVariables</key>
+  <dict>
+    <key>HOST</key>
+    <string>0.0.0.0</string>
+    <key>PORT</key>
+    <string>8765</string>
+    <!-- 如需访问外网代理，可在此添加 HTTP_PROXY / HTTPS_PROXY / ALL_PROXY / NO_PROXY -->
+    <key>PYTHONUNBUFFERED</key>
+    <string>1</string>
+  </dict>
+  <key>RunAtLoad</key>
+  <true/>
+  <key>KeepAlive</key>
+  <true/>
+  <key>StandardOutPath</key>
+  <string>/path/to/model-availability/server.log</string>
+  <key>StandardErrorPath</key>
+  <string>/path/to/model-availability/server.log</string>
+</dict>
+</plist>
 ```
 
-- plist 中已设置 `HOST=0.0.0.0`、`PORT=80`、`PROBE_INTERVAL_SECONDS=600`、`QUOTA_TTL_SECONDS=180`
-- 采集外部平台余额（如 TeamoRouter）需要走本机代理 `http://127.0.0.1:7897`，plist 的 `EnvironmentVariables` 里已配置 HTTP(S)_PROXY；如果代理端口变了，改 plist 后执行 `launchctl kickstart -k gui/$(id -u)/com.local.model-availability`
+将示例中的 `Label`、`/path/to/model-availability` 和 Python 路径替换为实际值后，常用命令：
+
+```zsh
+launchctl bootstrap gui/$(id -u) ~/Library/LaunchAgents/com.local.model-availability.plist  # 加载并启动
+launchctl print     gui/$(id -u)/com.local.model-availability                               # 查看状态
+launchctl kickstart -k gui/$(id -u)/com.local.model-availability                            # 重启
+launchctl bootout   gui/$(id -u)/com.local.model-availability                               # 停止并卸载
+```
+
+- 环境变量按实际部署修改：局域网访问设置 `HOST=0.0.0.0`；如需免端口域名访问可把 `PORT` 设为 `80`；探测周期、Telegram 等可直接在配置页修改
+- 如果采集外部平台余额、价格或发送 Telegram 需要代理，在 `EnvironmentVariables` 中设置 `HTTP_PROXY` / `HTTPS_PROXY` / `ALL_PROXY`，并把直连地址（如 `127.0.0.1,localhost,.local,<局域网网段>`）加入 `NO_PROXY`
 - 看板的模型探测依赖 Cherry Studio 正在运行且 API 网关已开启；未运行时会在看板显示网关异常，恢复后自动继续
 - 局域网内没有登录鉴权，任何能访问该端口的设备都能查看到平台余额与本地用量，请只在可信局域网使用
+- 仓库还提供 macOS 辅助脚本 `./start.sh` / `./stop.sh`（会优先操作同名 LaunchAgent，否则以普通后台进程启动/停止，可按需修改或忽略）
 
 ## Telegram 通知
 
-推荐在配置页 `/config` 中填写并启用（Bot Token 保存后不会回显）；也兼容旧的 `telegram.json`（权限 600，不要提交或外传），配置页未保存 Telegram 项时仍从该文件读取默认值，已默认开启：
+推荐在配置页 `/config` 中填写并启用（Bot Token 保存后不会回显）；也兼容旧的 `telegram.json`（权限 600，不要提交或外传），配置页未保存 Telegram 项时仍从该文件读取默认值：
 
 - **模型不可用**：同一模型**连续失败达到配置的阈值**（默认 2 次）才进入通知；已通知过的模型在恢复前**不再重复通知**（新模型达到条件时只列出新模型，并附上仍未恢复的已通知模型数量）；同一轮的多个新模型合并成一条消息；需要连续两次探测成功才认定恢复并发送恢复通知（避免在失败/成功间抖动）；本地网关整体不可达时单独提醒
 - **账户余额/额度不足**：首次低于对应阈值只通知一次；之后不再重复提醒，直到余额/额度归零时再通知一次；恢复到阈值以上（含 5% 回补缓冲）才认为恢复；同一轮多个平台触发时合并为一条消息
@@ -229,8 +270,8 @@ launchctl bootstrap gui/$(id -u) ~/Library/LaunchAgents/com.local.model-availabi
 
 | 变量 | 默认值 | 说明 |
 | --- | --- | --- |
-| `PORT` | `8765` | 网页端口；plist 中设为 `80` 以便域名不带端口访问 |
-| `HOST` | `127.0.0.1` | 监听地址；plist 中设为 `0.0.0.0` 供局域网访问 |
+| `PORT` | `8765` | 网页端口；如需域名/URL 免端口访问可设为 `80` |
+| `HOST` | `127.0.0.1` | 监听地址；局域网访问时设为 `0.0.0.0` |
 | `PROBE_INTERVAL_SECONDS` | `600` | 自动探测间隔（秒） |
 | `PROBE_TIMEOUT_SECONDS` | `45` | 单模型请求超时 |
 | `PROBE_WORKERS` | `6` | 并发探测数（模型探测线程数，1–32） |
