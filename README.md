@@ -85,9 +85,9 @@ docker run -d --name model-availability --restart unless-stopped \
    - API 网关地址：`http://<Cherry Studio 机器 IP>:23333/v1`（例如 `http://192.168.1.100:23333/v1`）
    - 网关密钥：填写对方 Cherry Studio 的 API 网关密钥（未挂载对方数据库时必填）
    - 点击「测试网关连接」，成功会返回读取到的模型数量
-4. **可选：挂载远程 Cherry Studio 数据目录**（SMB / NFS 共享等），把挂载后的 `Data` 目录或 `cherrystudio.sqlite` 路径填入「Cherry Studio 数据库路径」。挂载后可获得：
-   - 平台余额/额度信息、服务商密钥与本地用量
-   - Cherry Studio 进程未运行（离线）时，仍可从数据库读取已启用的模型列表，刷新模型信息
+4. **可选：获取远程 Cherry Studio 数据库**（用于平台余额、服务商密钥、AMD 价格、本地用量与离线模型列表），两种方式任选：
+   - **内置快照同步（推荐，无需开文件共享）**：在部署了看板且能读取 Cherry Studio 数据库的机器上，看板提供只读精简快照接口 `GET /api/db-snapshot`（使用该机器的网关密钥作为 Bearer 鉴权，只包含 `user_provider`、`user_model`、`ai_usage_record`、API 网关偏好，**不包含聊天记录**）。在另一台看板的配置页「远程数据库快照地址」填写 `http://<源机器IP>/api/db-snapshot`，并确保两边网关密钥一致；服务每 60 秒检查更新并原子替换本地 `cherrystudio-snapshot.sqlite`
+   - **共享/挂载数据目录**：把源机器的 Cherry Studio `Data` 目录通过 SMB / NFS 挂载到部署机器，把挂载后的 `Data` 目录或 `cherrystudio.sqlite` 路径填入「Cherry Studio 数据库路径」（SQLite 在网络文件系统上可能有锁与缓存问题，更推荐上面的快照方式）
 5. **Cherry Studio 离线时的行为**：
    - 探测结果会记录为网关不可达，页面顶部提示原因，历史时间线/可用率保留
    - 已成功连接过一次后，模型列表与信息会保存在本机 SQLite；即使对方 Cherry Studio 离线、且未挂载远程数据库，看板仍会展示缓存的模型信息与历史数据
@@ -110,7 +110,7 @@ docker run -d --name model-availability --restart unless-stopped \
 | 模型价格刷新周期 | 各平台官方价格的缓存刷新间隔秒数（默认 600） |
 | 并发请求数 | 外部接口（平台余额、模型价格）的最大并发 HTTP 连接数，默认 8（1–32）；余额/价格内部多个请求也会并发发出并受该上限约束 |
 | Telegram 通知 | 启用开关、Bot Token（不回显，留空保持原值，可清除）、Chat ID 列表、恢复通知开关、连续失败通知阈值（默认 2）及 5 个余额/额度预警阈值 |
-| Cherry Studio 连接 | Cherry Studio 数据库路径（可填文件或 Data 目录，支持挂载的远程目录）、API 网关地址（本机自动检测，可填远程 `http://IP:23333/v1`）、网关密钥手动覆盖（三者留空均自动检测/自动读取） |
+| Cherry Studio 连接 | Cherry Studio 数据库路径（可填文件或 Data 目录，支持挂载的远程目录）、远程数据库快照地址（如 `http://<源机器IP>/api/db-snapshot`，定时拉取只读快照）、API 网关地址（本机自动检测，可填远程 `http://IP:23333/v1`）、网关密钥手动覆盖（前三项留空均自动检测/自动读取） |
 
 配置页还提供：
 
@@ -245,6 +245,6 @@ launchctl bootstrap gui/$(id -u) ~/Library/LaunchAgents/com.local.model-availabi
 | `AVAIL_DB` | `availability.sqlite3` | 历史数据文件路径 |
 | `TELEGRAM_CONFIG` | `telegram.json` | 旧版 Telegram 配置文件路径（兼容） |
 
-- 配置相关接口：`GET /api/config`、`POST /api/config`、`POST /api/config/reset`、`POST /api/config/test-gateway`、`POST /api/config/test-telegram`
+- 配置相关接口：`GET /api/config`、`POST /api/config`、`POST /api/config/reset`、`POST /api/config/test-gateway`、`POST /api/config/test-telegram`、`GET /api/db-snapshot`（需 `Authorization: Bearer <网关密钥>`）
 
 命令行单轮探测：`python3 app.py probe-once`。

@@ -299,6 +299,11 @@
           <input id="cherry_sqlite" name="cherry_sqlite" type="text" spellcheck="false">
           <div class="desc">可填数据库文件或 Cherry Studio 的 <code>Data</code> 目录（支持已挂载的远程 SMB/NFS 目录）。用于只读读取网关密钥、服务商密钥与平台用量；网关离线时也会从该数据库补齐模型列表。留空自动检测；Docker 默认 <code>/cherrystudio/cherrystudio.sqlite</code>。</div>
         </div>
+        <div class="field full">
+          <label class="title" for="cherry_db_sync_url">远程数据库快照地址<span class="opt">可选，跨机器部署</span></label>
+          <input id="cherry_db_sync_url" name="cherry_db_sync_url" type="text" spellcheck="false" placeholder="例如 http://192.168.88.176/api/db-snapshot">
+          <div class="desc">从局域网内另一台运行本看板的机器定时拉取精简数据库快照（使用网关密钥鉴权，每 60 秒检查一次），用于平台余额、本地用量与离线模型兜底；留空表示读取本地/挂载的数据库。</div>
+        </div>
         <div class="field">
           <label class="title" for="gateway_base">API 网关地址</label>
           <input id="gateway_base" name="gateway_base" type="text" spellcheck="false" placeholder="自动检测">
@@ -406,7 +411,12 @@
       '<span class="badge ' + (ok ? 'ok' : 'bad') + '">' + esc(ok ? okText : badText) + '</span>';
     rows.push('<div class="meta-row"><span>Cherry Studio 数据库</span><b>' +
       (meta.cherry_sqlite_exists ? b(true, '已找到', '') : b(false, '', '未找到')) +
-      '<div class="hint">' + esc(meta.cherry_sqlite_effective || '') + '</div></b></div>');
+      '<div class="hint">' + esc(meta.cherry_sqlite_effective || '') +
+      (meta.cherry_db_sync_url ? ' · 远程快照' + (meta.cherry_db_sync_last_ok ? '同步于 ' +
+        new Date(meta.cherry_db_sync_last_ok * 1000).toLocaleTimeString('zh-CN', { hour12: false }) : '等待同步') : '') +
+      '</div>' +
+      (meta.cherry_db_sync_error ? '<div class="hint" style="color:var(--red)">同步失败：' + esc(meta.cherry_db_sync_error) + '</div>' : '') +
+      '</b></div>');
     let gwText = '未知';
     let gwOk = false;
     if (meta.cherry_gateway_enabled === true) { gwText = '已开启'; gwOk = true; }
@@ -431,7 +441,9 @@
     const banner = $('#statusBanner');
     let warn = '';
     let tone = 'alert';
-    if (!meta.cherry_sqlite_exists) {
+    if (cfg.cherry_db_sync_url && meta.cherry_db_sync_error) {
+      warn = '远程数据库快照同步失败：' + esc(meta.cherry_db_sync_error) + '。将自动重试，请检查快照地址、对方服务是否运行以及网关密钥是否一致。';
+    } else if (!meta.cherry_sqlite_exists) {
       if (cfg.gateway_base && cfg.gateway_key_available) {
         warn = '未读取到 Cherry Studio 数据库（' + esc(meta.cherry_sqlite_effective) +
           '）。已配置远程网关，模型探测与价格仍可使用；若需平台余额/本地用量，或在对方 Cherry Studio 离线时仍从数据库刷新模型列表，请在下方填写已挂载的远程 Data 目录路径。';
@@ -470,6 +482,7 @@
     form.elements.telegram_chat_ids.value = cfg.telegram_chat_ids || '';
     form.elements.gateway_base.value = cfg.gateway_base || '';
     form.elements.cherry_sqlite.value = cfg.cherry_sqlite || '';
+    form.elements.cherry_db_sync_url.value = cfg.cherry_db_sync_url || '';
 
     const token = form.elements.telegram_bot_token;
     token.value = '';
@@ -511,6 +524,7 @@
     payload.telegram_chat_ids = form.elements.telegram_chat_ids.value;
     payload.gateway_base = form.elements.gateway_base.value;
     payload.cherry_sqlite = form.elements.cherry_sqlite.value;
+    payload.cherry_db_sync_url = form.elements.cherry_db_sync_url.value;
     payload.telegram_bot_token = form.elements.telegram_bot_token.value;
     payload.clear_telegram_bot_token = form.elements.clear_telegram_bot_token.checked;
     payload.gateway_api_key = form.elements.gateway_api_key.value;

@@ -5,6 +5,8 @@
 max_tokens=1 的最小请求，把结果写入本地 SQLite，并提供一个网页看板展示
 不同时段的可用性。只依赖 Python 标准库。
 """
+import hashlib
+import hmac
 import json
 import math
 import os
@@ -12,6 +14,7 @@ import re
 import sqlite3
 import statistics
 import sys
+import tempfile
 import threading
 import time
 import urllib.error
@@ -95,6 +98,7 @@ CONFIG_SCHEMA = {
     "model_fail_threshold": {"type": "int", "min": 1, "max": 10},
     "gateway_base": {"type": "url"},
     "cherry_sqlite": {"type": "path"},
+    "cherry_db_sync_url": {"type": "url"},
     "telegram_enabled": {"type": "bool"},
     "telegram_chat_ids": {"type": "chat_ids"},
     "telegram_notify_recovery": {"type": "bool"},
@@ -120,6 +124,7 @@ def _default_config():
         "gateway_base": (os.environ.get("GATEWAY_BASE") or "").strip().rstrip("/"),
         "gateway_api_key": "",
         "cherry_sqlite": str(_detect_cherry_sqlite()),
+        "cherry_db_sync_url": "",
         "telegram_enabled": False,
         "telegram_bot_token": "",
         "telegram_chat_ids": "",
@@ -243,6 +248,8 @@ _pricing_state = {"fetched_at": 0, "providers": []}
 _config_lock = threading.Lock()
 _config_cache = None
 _scheduler_wake = threading.Event()
+_db_sync_lock = threading.Lock()
+_db_sync_state = {"last_ok": 0, "last_error": None}
 
 # 本地回环请求不走代理，避免被代理软件截走；外部平台请求走环境变量里的代理
 _opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
@@ -382,8 +389,16 @@ def get_config():
     return dict(cfg)
 
 
+def _snapshot_path():
+    return DB_PATH.parent / "cherrystudio-snapshot.sqlite"
+
+
 def get_ai_db(cfg=None):
     cfg = cfg or get_config()
+    if (cfg.get("cherry_db_sync_url") or "").strip():
+        sp = _snapshot_path()
+        if sp.exists():
+            return sp
     p = str(cfg.get("cherry_sqlite") or "").strip()
     if p:
         path = Path(p).expanduser()
@@ -391,6 +406,176 @@ def get_ai_db(cfg=None):
             path = path / "cherrystudio.sqlite"
         return path
     return _detect_cherry_sqlite()
+
+
+def build_cherry_db_snapshot():
+    """从 Cherry Studio 数据库导出看板所需的只读精简快照（不含聊天记录）。"""
+    src_path = get_ai_db()
+    src = sqlite3.connect(f"file:{src_path}?mode=ro", uri=True, timeout=5)
+    src.row_factory = sqlite3.Row
+    fd, tmp_name = tempfile.mkstemp(prefix="cherry-db-snapshot-", suffix=".sqlite3")
+    os.close(fd)
+    try:
+        dst = sqlite3.connect(tmp_name)
+        try:
+            dst.executescript(
+                """
+                CREATE TABLE preference (key TEXT PRIMARY KEY, value TEXT);
+                CREATE TABLE user_provider (
+                    provider_id TEXT, preset_provider_id TEXT, name TEXT,
+                    api_keys TEXT, endpoint_configs TEXT, is_enabled INTEGER
+                );
+                CREATE TABLE user_model (
+                    provider_id TEXT, model_id TEXT, name TEXT,
+                    capabilities TEXT, is_enabled INTEGER
+                );
+                CREATE TABLE ai_usage_record (
+                    provider_id TEXT, created_at INTEGER, total_tokens INTEGER,
+                    cost REAL, cost_currency TEXT
+                );
+                CREATE INDEX idx_usage_created ON ai_usage_record(created_at);
+                """
+            )
+            for r in src.execute(
+                "select key, value from preference where key like 'feature.api_gateway.%'"
+            ):
+                dst.execute(
+                    "insert or replace into preference(key, value) values(?,?)",
+                    (r["key"], r["value"]),
+                )
+            try:
+                for r in src.execute(
+                    "select provider_id, preset_provider_id, name, api_keys, endpoint_configs, is_enabled "
+                    "from user_provider"
+                ):
+                    dst.execute(
+                        "insert into user_provider values(?,?,?,?,?,?)",
+                        (
+                            r["provider_id"], r["preset_provider_id"], r["name"],
+                            r["api_keys"], r["endpoint_configs"], r["is_enabled"],
+                        ),
+                    )
+            except Exception:
+                pass
+            try:
+                for r in src.execute(
+                    "select provider_id, model_id, name, capabilities, is_enabled from user_model"
+                ):
+                    dst.execute(
+                        "insert into user_model values(?,?,?,?,?)",
+                        (
+                            r["provider_id"], r["model_id"], r["name"],
+                            r["capabilities"], r["is_enabled"],
+                        ),
+                    )
+            except Exception:
+                pass
+            try:
+                cutoff = int((time.time() - 2 * 86400) * 1000)
+                for r in src.execute(
+                    "select provider_id, created_at, total_tokens, cost, cost_currency "
+                    "from ai_usage_record where created_at >= ?",
+                    (cutoff,),
+                ):
+                    dst.execute(
+                        "insert into ai_usage_record values(?,?,?,?,?)",
+                        (
+                            r["provider_id"], r["created_at"], r["total_tokens"],
+                            r["cost"], r["cost_currency"],
+                        ),
+                    )
+            except Exception:
+                pass
+            dst.commit()
+        finally:
+            dst.close()
+        return Path(tmp_name).read_bytes()
+    finally:
+        src.close()
+        try:
+            os.remove(tmp_name)
+        except OSError:
+            pass
+
+
+def sync_cherry_db_snapshot():
+    """从局域网另一台看板拉取 Cherry Studio 精简数据库快照。返回是否有更新。"""
+    cfg = get_config()
+    url = (cfg.get("cherry_db_sync_url") or "").strip()
+    if not url:
+        return False
+    key = get_gateway_key(cfg)
+    if not key:
+        raise RuntimeError("缺少网关密钥，无法拉取远程数据库快照")
+    req = urllib.request.Request(
+        url,
+        headers={
+            "Authorization": "Bearer " + key,
+            "Accept": "application/octet-stream",
+            "User-Agent": "CherryModelAvailability/1.0",
+        },
+    )
+    with _opener.open(req, timeout=20) as r:
+        data = r.read(32 * 1024 * 1024 + 1)
+    if len(data) > 32 * 1024 * 1024:
+        raise RuntimeError("远程数据库快照超过 32MB 限制")
+    if not data.startswith(b"SQLite format 3\x00"):
+        raise RuntimeError("远程返回的不是有效的 SQLite 数据库")
+    sp = _snapshot_path()
+    sp.parent.mkdir(parents=True, exist_ok=True)
+    old_hash = None
+    if sp.exists():
+        try:
+            old_hash = hashlib.sha256(sp.read_bytes()).hexdigest()
+        except OSError:
+            old_hash = None
+    new_hash = hashlib.sha256(data).hexdigest()
+    if old_hash == new_hash:
+        return False
+    tmp = sp.with_name(sp.name + ".tmp")
+    tmp.write_bytes(data)
+    try:
+        os.chmod(tmp, 0o600)
+    except OSError:
+        pass
+    os.replace(tmp, sp)
+    if old_hash is None:
+        # 首次拿到数据库快照时，让平台余额与价格（如 AMD 需要 API Key）尽快重新拉取一次
+        with _quota_lock:
+            _quota_state["fetched_at"] = 0
+            _quota_state["fingerprint"] = None
+        with _pricing_lock:
+            _pricing_state["fetched_at"] = 0
+    return True
+
+
+def _run_db_snapshot_sync():
+    try:
+        sync_cherry_db_snapshot()
+        with _db_sync_lock:
+            _db_sync_state["last_ok"] = int(time.time())
+            _db_sync_state["last_error"] = None
+        return True
+    except Exception as e:
+        with _db_sync_lock:
+            _db_sync_state["last_error"] = str(e)[:200]
+        return False
+
+
+def cherry_db_sync_loop():
+    last_try = 0
+    while True:
+        try:
+            cfg = get_config()
+            url = (cfg.get("cherry_db_sync_url") or "").strip()
+            now = time.time()
+            if url and now - last_try >= 60:
+                last_try = now
+                if not _run_db_snapshot_sync():
+                    last_try = now - 45  # 失败后约 15 秒重试
+        except Exception:
+            pass
+        time.sleep(10)
 
 
 def read_cherry_info(cfg=None):
@@ -1147,10 +1332,12 @@ def apply_config_updates(payload):
                 (k, json.dumps(v, ensure_ascii=False), now),
             )
     invalidate_config_cache()
-    if any(k in updates for k in ("gateway_base", "gateway_api_key", "cherry_sqlite")):
+    if any(k in updates for k in ("gateway_base", "gateway_api_key", "cherry_sqlite", "cherry_db_sync_url")):
         with _quota_lock:
             _quota_state["fetched_at"] = 0
             _quota_state["fingerprint"] = None
+    if "cherry_db_sync_url" in updates:
+        threading.Thread(target=_run_db_snapshot_sync, daemon=True).start()
     _fetch_limiter.wake()
     if "retention_days" in updates:
         try:
@@ -1186,6 +1373,9 @@ def public_config(cfg=None):
         "gateway_effective": gateway_effective,
         "gateway_remote": gateway_remote,
         "gateway_key_available": bool(get_gateway_key(cfg, info)),
+        "cherry_db_sync_url": cfg.get("cherry_db_sync_url") or "",
+        "cherry_db_sync_last_ok": _db_sync_state["last_ok"],
+        "cherry_db_sync_error": _db_sync_state["last_error"],
         "telegram_ready": _telegram_ready(load_telegram_config(cfg)),
         "telegram_config_file": str(TELEGRAM_CONFIG),
         "telegram_config_file_exists": TELEGRAM_CONFIG.exists(),
@@ -1904,6 +2094,7 @@ def scheduler():
     threading.Thread(target=refresh_quotas, daemon=True).start()
     threading.Thread(target=refresh_pricing, daemon=True).start()
     threading.Thread(target=telegram_bot_loop, daemon=True).start()
+    threading.Thread(target=cherry_db_sync_loop, daemon=True).start()
     run_probe("startup")
     while True:
         interval = max(30, int(get_config().get("probe_interval_seconds") or 600))
@@ -2485,6 +2676,19 @@ class Handler(BaseHTTPRequestHandler):
         elif u.path == "/api/config":
             body = json.dumps(public_config(), ensure_ascii=False).encode()
             self._send(200, body, "application/json; charset=utf-8")
+        elif u.path == "/api/db-snapshot":
+            auth = self.headers.get("Authorization") or ""
+            token = auth[7:].strip() if auth.lower().startswith("bearer ") else ""
+            expected = get_gateway_key()
+            if not expected or not token or not hmac.compare_digest(token, expected):
+                self._send(401, b'{"error":"unauthorized"}', "application/json; charset=utf-8")
+                return
+            try:
+                data = build_cherry_db_snapshot()
+                self._send(200, data, "application/octet-stream")
+            except Exception as e:
+                body = json.dumps({"error": str(e)[:200]}, ensure_ascii=False).encode()
+                self._send(500, body, "application/json; charset=utf-8")
         elif u.path == "/api/data":
             hours = parse_qs(u.query).get("hours", ["24"])[0]
             body = json.dumps(build_data(hours), ensure_ascii=False).encode()
