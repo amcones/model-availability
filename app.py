@@ -28,18 +28,204 @@ DB_PATH = Path(os.environ.get("AVAIL_DB", BASE_DIR / "availability.sqlite3"))
 TELEGRAM_CONFIG = Path(os.environ.get("TELEGRAM_CONFIG", BASE_DIR / "telegram.json"))
 PRICING_FILE = Path(os.environ.get("PRICING_FILE", BASE_DIR / "pricing.json"))
 CAPABILITY_FILE = Path(os.environ.get("CAPABILITY_FILE", BASE_DIR / "capability.json"))
-AI_DB = Path(os.environ.get(
-    "CHERRY_SQLITE",
-    Path.home() / "Library/Application Support/CherryStudio/Data/cherrystudio.sqlite",
-))
-GATEWAY = os.environ.get("GATEWAY_BASE", "http://127.0.0.1:23333/v1").rstrip("/")
-INTERVAL = int(os.environ.get("PROBE_INTERVAL_SECONDS", "600"))
+
+
+def _env_int(name, default):
+    try:
+        return int(os.environ.get(name, str(default)))
+    except (TypeError, ValueError):
+        return default
+
+
+def _env_float(name, default):
+    try:
+        return float(os.environ.get(name, str(default)))
+    except (TypeError, ValueError):
+        return default
+
+
+def _detect_cherry_sqlite():
+    """按环境变量 / 各系统默认位置查找 Cherry Studio 数据库。"""
+    env = (os.environ.get("CHERRY_SQLITE") or "").strip()
+    if env:
+        return Path(env).expanduser()
+    home = Path.home()
+    mac_cands = [
+        home / "Library/Application Support/CherryStudio/Data/cherrystudio.sqlite",
+        home / "Library/Application Support/cherrystudio/Data/cherrystudio.sqlite",
+    ]
+    linux_cands = [
+        home / ".config/CherryStudio/Data/cherrystudio.sqlite",
+        home / ".config/cherrystudio/Data/cherrystudio.sqlite",
+        home / ".config/CherryStudio/cherrystudio.sqlite",
+        home / ".config/cherrystudio/cherrystudio.sqlite",
+    ]
+    win_cands = []
+    appdata = os.environ.get("APPDATA")
+    if appdata:
+        win_cands = [
+            Path(appdata) / "CherryStudio/Data/cherrystudio.sqlite",
+            Path(appdata) / "CherryStudio/cherrystudio.sqlite",
+            Path(appdata) / "cherrystudio/Data/cherrystudio.sqlite",
+        ]
+    if sys.platform == "darwin":
+        cands = mac_cands + linux_cands + win_cands
+    elif os.name == "nt" or sys.platform.startswith("win"):
+        cands = win_cands + mac_cands + linux_cands
+    else:
+        cands = linux_cands + mac_cands + win_cands
+    for p in cands:
+        if p.exists():
+            return p
+    return cands[0]
+
+
+AI_DB = _detect_cherry_sqlite()  # 兼容旧引用；运行时请使用 get_ai_db()
 HOST = os.environ.get("HOST", "127.0.0.1")
 PORT = int(os.environ.get("PORT", "8765"))
-PROBE_TIMEOUT = float(os.environ.get("PROBE_TIMEOUT_SECONDS", "45"))
-MAX_WORKERS = int(os.environ.get("PROBE_WORKERS", "6"))
-QUOTA_TTL = int(os.environ.get("QUOTA_TTL_SECONDS", "180"))
-PRICING_TTL = int(os.environ.get("PRICING_TTL_SECONDS", "600"))
+
+CONFIG_SCHEMA = {
+    "probe_interval_seconds": {"type": "int", "min": 30, "max": 86400},
+    "probe_timeout_seconds": {"type": "float", "min": 3, "max": 300},
+    "probe_workers": {"type": "int", "min": 1, "max": 32},
+    "fetch_workers": {"type": "int", "min": 1, "max": 32},
+    "quota_ttl_seconds": {"type": "int", "min": 10, "max": 86400},
+    "pricing_ttl_seconds": {"type": "int", "min": 30, "max": 86400},
+    "retention_days": {"type": "int", "min": 0, "max": 3650},
+    "model_fail_threshold": {"type": "int", "min": 1, "max": 10},
+    "gateway_base": {"type": "url"},
+    "cherry_sqlite": {"type": "path"},
+    "telegram_enabled": {"type": "bool"},
+    "telegram_chat_ids": {"type": "chat_ids"},
+    "telegram_notify_recovery": {"type": "bool"},
+    "telegram_threshold_deepseek": {"type": "float", "min": 0, "max": 1e9},
+    "telegram_threshold_teamorouter": {"type": "float", "min": 0, "max": 1e9},
+    "telegram_threshold_amd": {"type": "float", "min": 0, "max": 100},
+    "telegram_threshold_zhipu": {"type": "float", "min": 0, "max": 100},
+    "telegram_threshold_zhipu_balance": {"type": "float", "min": 0, "max": 1e9},
+}
+SECRET_CONFIG_KEYS = ("telegram_bot_token", "gateway_api_key")
+
+
+def _default_config():
+    return {
+        "probe_interval_seconds": _env_int("PROBE_INTERVAL_SECONDS", 600),
+        "probe_timeout_seconds": _env_float("PROBE_TIMEOUT_SECONDS", 45),
+        "probe_workers": _env_int("PROBE_WORKERS", 6),
+        "fetch_workers": _env_int("FETCH_WORKERS", 8),
+        "quota_ttl_seconds": _env_int("QUOTA_TTL_SECONDS", 180),
+        "pricing_ttl_seconds": _env_int("PRICING_TTL_SECONDS", 600),
+        "retention_days": _env_int("RETENTION_DAYS", 0),
+        "model_fail_threshold": _env_int("MODEL_FAIL_THRESHOLD", 2),
+        "gateway_base": (os.environ.get("GATEWAY_BASE") or "").strip().rstrip("/"),
+        "gateway_api_key": "",
+        "cherry_sqlite": str(_detect_cherry_sqlite()),
+        "telegram_enabled": False,
+        "telegram_bot_token": "",
+        "telegram_chat_ids": "",
+        "telegram_notify_recovery": True,
+        "telegram_threshold_deepseek": 5.0,
+        "telegram_threshold_teamorouter": 2.0,
+        "telegram_threshold_amd": 20.0,
+        "telegram_threshold_zhipu": 10.0,
+        "telegram_threshold_zhipu_balance": 5.0,
+    }
+
+
+def _decode_pref(raw):
+    if raw is None:
+        return None
+    try:
+        return json.loads(raw)
+    except Exception:
+        return raw
+
+
+def _legacy_telegram_overlay():
+    """兼容旧的 telegram.json：仅在配置页尚未保存对应项时作为默认值。"""
+    try:
+        with open(TELEGRAM_CONFIG, encoding="utf-8") as f:
+            raw = json.load(f)
+    except Exception:
+        return {}
+    if not isinstance(raw, dict):
+        return {}
+    out = {}
+    if "enabled" in raw:
+        out["telegram_enabled"] = bool(raw.get("enabled"))
+    if raw.get("bot_token"):
+        out["telegram_bot_token"] = str(raw["bot_token"]).strip()
+    cids = raw.get("chat_ids")
+    if isinstance(cids, list):
+        out["telegram_chat_ids"] = ",".join(str(c).strip() for c in cids if str(c).strip())
+    elif isinstance(cids, str):
+        out["telegram_chat_ids"] = cids
+    if "notify_recovery" in raw:
+        out["telegram_notify_recovery"] = bool(raw.get("notify_recovery"))
+    th = raw.get("thresholds") or {}
+    mapping = {
+        "deepseek": "telegram_threshold_deepseek",
+        "teamorouter": "telegram_threshold_teamorouter",
+        "amd": "telegram_threshold_amd",
+        "zhipu": "telegram_threshold_zhipu",
+        "zhipu_balance": "telegram_threshold_zhipu_balance",
+    }
+    for k, cfg_key in mapping.items():
+        item = th.get(k)
+        if isinstance(item, dict) and item.get("min") is not None:
+            try:
+                out[cfg_key] = float(item["min"])
+            except (TypeError, ValueError):
+                pass
+    return out
+
+
+def _specify_value(key, val):
+    """按 CONFIG_SCHEMA 规范化单个配置值；非法时抛出 ValueError。"""
+    spec = CONFIG_SCHEMA[key]
+    typ = spec["type"]
+    if typ == "bool":
+        if isinstance(val, bool):
+            return val
+        if isinstance(val, (int, float)):
+            return bool(val)
+        s = str(val).strip().lower()
+        return s in ("1", "true", "yes", "on")
+    if typ == "int":
+        try:
+            v = int(float(val))
+        except (TypeError, ValueError):
+            raise ValueError("需为整数")
+        if v < spec["min"] or v > spec["max"]:
+            raise ValueError(f"需在 {spec['min']}–{spec['max']} 之间")
+        return v
+    if typ == "float":
+        try:
+            v = float(val)
+        except (TypeError, ValueError):
+            raise ValueError("需为数字")
+        if not math.isfinite(v) or v < spec["min"] or v > spec["max"]:
+            raise ValueError(f"需在 {spec['min']}–{spec['max']} 之间")
+        return v
+    if typ == "chat_ids":
+        if isinstance(val, list):
+            parts = [str(x).strip() for x in val]
+        else:
+            parts = [x.strip() for x in re.split(r"[,\s]+", str(val or "")) if x.strip()]
+        parts = [p for p in parts if p]
+        if len(parts) > 50:
+            raise ValueError("Chat ID 数量过多")
+        return ",".join(parts)
+    if typ == "url":
+        s = str(val or "").strip().rstrip("/")
+        if not s:
+            return ""
+        if not re.match(r"^https?://[^\s/]+", s):
+            raise ValueError("需以 http:// 或 https:// 开头")
+        return s
+    if typ == "path":
+        return str(Path(str(val or "").strip()).expanduser()) if str(val or "").strip() else ""
+    return str(val if val is not None else "")
 
 _lock = threading.Lock()
 _state = {
@@ -54,10 +240,50 @@ _quota_state = {"fetched_at": 0, "providers": [], "fingerprint": None}
 _pricing_lock = threading.Lock()
 _pricing_refresh_lock = threading.Lock()
 _pricing_state = {"fetched_at": 0, "providers": []}
+_config_lock = threading.Lock()
+_config_cache = None
+_scheduler_wake = threading.Event()
 
 # 本地回环请求不走代理，避免被代理软件截走；外部平台请求走环境变量里的代理
 _opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
 _ext_opener = urllib.request.build_opener()
+
+
+class _FetchLimiter:
+    """限制余额/价格等外部 HTTP 请求的实际并发连接数（可在配置页运行时调整）。"""
+
+    def __init__(self):
+        self._cond = threading.Condition()
+        self._active = 0
+
+    def limit(self):
+        try:
+            v = int(get_config().get("fetch_workers") or 8)
+        except Exception:
+            v = 8
+        return max(1, min(32, v))
+
+    def acquire(self):
+        with self._cond:
+            while self._active >= self.limit():
+                self._cond.wait(timeout=0.5)
+            self._active += 1
+
+    def release(self):
+        with self._cond:
+            self._active = max(0, self._active - 1)
+            self._cond.notify_all()
+
+    def wake(self):
+        with self._cond:
+            self._cond.notify_all()
+
+
+_fetch_limiter = _FetchLimiter()
+
+
+def _fetch_pool_size(n):
+    return max(1, min(max(1, n), int(get_config().get("fetch_workers") or 8), 32))
 
 
 @contextmanager
@@ -103,38 +329,186 @@ def init_db():
                 value TEXT,
                 updated_at INTEGER NOT NULL
             );
+            CREATE TABLE IF NOT EXISTS settings (
+                key TEXT PRIMARY KEY,
+                value TEXT NOT NULL,
+                updated_at INTEGER NOT NULL
+            );
             """
         )
 
 
-def read_cherry_config():
-    """从 Cherry Studio 自己的数据库里读取网关密钥和 provider 显示名。"""
-    key, providers = None, {}
+def _read_db_settings():
+    out = {}
     try:
-        uri = f"file:{AI_DB}?mode=ro"
-        conn = sqlite3.connect(uri, uri=True, timeout=3)
-        try:
-            row = conn.execute(
-                "select value from preference where key='feature.api_gateway.api_key'"
-            ).fetchone()
-            if row and row[0]:
-                raw = row[0]
+        with db() as conn:
+            for r in conn.execute("select key, value from settings"):
+                key = r["key"]
+                if key not in CONFIG_SCHEMA and key not in SECRET_CONFIG_KEYS:
+                    continue
                 try:
-                    key = json.loads(raw)
+                    out[key] = json.loads(r["value"])
                 except Exception:
-                    key = raw.strip('"')
+                    pass
+    except Exception:
+        pass
+    return out
+
+
+def invalidate_config_cache():
+    global _config_cache
+    with _config_lock:
+        _config_cache = None
+
+
+def get_config():
+    """有效配置：环境变量默认值 < 旧 telegram.json < 配置页保存到 SQLite 的值。"""
+    global _config_cache
+    with _config_lock:
+        if _config_cache is not None:
+            return dict(_config_cache)
+    cfg = _default_config()
+    cfg.update(_legacy_telegram_overlay())
+    for key, val in _read_db_settings().items():
+        if key in SECRET_CONFIG_KEYS:
+            cfg[key] = str(val or "")
+            continue
+        try:
+            cfg[key] = _specify_value(key, val)
+        except Exception:
+            pass
+    with _config_lock:
+        _config_cache = cfg
+    return dict(cfg)
+
+
+def get_ai_db(cfg=None):
+    cfg = cfg or get_config()
+    p = str(cfg.get("cherry_sqlite") or "").strip()
+    if p:
+        path = Path(p).expanduser()
+        if path.is_dir():
+            path = path / "cherrystudio.sqlite"
+        return path
+    return _detect_cherry_sqlite()
+
+
+def read_cherry_info(cfg=None):
+    """只读读取 Cherry Studio 数据库：网关密钥/开关/端口与 provider 显示名。"""
+    cfg = cfg or get_config()
+    db_path = get_ai_db(cfg)
+    info = {
+        "db_path": str(db_path),
+        "db_ok": False,
+        "api_key": None,
+        "providers": {},
+        "gateway_enabled": None,
+        "gateway_host": "",
+        "gateway_port": 23333,
+    }
+    try:
+        conn = sqlite3.connect(f"file:{db_path}?mode=ro", uri=True, timeout=3)
+        try:
+            prefs = {}
+            for row in conn.execute(
+                "select key, value from preference where key like 'feature.api_gateway.%'"
+            ):
+                prefs[row[0]] = _decode_pref(row[1])
+            info["db_ok"] = True
+            key = prefs.get("feature.api_gateway.api_key")
+            if key is not None:
+                key = str(key).strip().strip('"')
+                info["api_key"] = key or None
+            en = prefs.get("feature.api_gateway.enabled")
+            if isinstance(en, bool):
+                info["gateway_enabled"] = en
+            elif isinstance(en, str):
+                info["gateway_enabled"] = en.strip().lower() == "true"
+            host = prefs.get("feature.api_gateway.host")
+            if host:
+                info["gateway_host"] = str(host)
+            port = prefs.get("feature.api_gateway.port")
+            try:
+                if port is not None:
+                    info["gateway_port"] = int(port)
+            except (TypeError, ValueError):
+                pass
+            providers = {}
             for pid, name in conn.execute("select provider_id, name from user_provider"):
                 providers[pid] = name
+            info["providers"] = providers
         finally:
             conn.close()
     except Exception:
         pass
-    return (key or os.environ.get("CS_API_KEY")), providers
+    return info
 
 
-def fetch_models(key):
+def read_cherry_config():
+    """兼容旧调用：返回 (网关密钥, provider 显示名)。"""
+    info = read_cherry_info()
+    return (info.get("api_key") or os.environ.get("CS_API_KEY")), info.get("providers") or {}
+
+
+def get_gateway_base(cfg=None):
+    cfg = cfg or get_config()
+    g = (cfg.get("gateway_base") or "").strip().rstrip("/")
+    if g:
+        return g
+    info = read_cherry_info(cfg)
+    port = info.get("gateway_port") or 23333
+    return f"http://127.0.0.1:{port}/v1"
+
+
+def get_gateway_key(cfg=None, info=None):
+    cfg = cfg or get_config()
+    if cfg.get("gateway_api_key"):
+        return str(cfg["gateway_api_key"]).strip()
+    info = info or read_cherry_info(cfg)
+    return (info.get("api_key") or os.environ.get("CS_API_KEY") or "").strip()
+
+
+def _gateway_error_hint(cfg, gateway):
+    info = read_cherry_info(cfg)
+    if not info.get("db_ok"):
+        if (cfg.get("gateway_base") or "").strip():
+            return (
+                f"无法连接网关（{gateway}）：请确认 Cherry Studio 正在运行并已开启 API 网关"
+                "（远程部署需允许局域网访问），或检查网关地址与密钥"
+            )
+        return (
+            f"无法读取 Cherry Studio 数据库（{info.get('db_path')}）：请确认 Cherry Studio 已安装并运行，"
+            "或在配置页填写正确的数据库路径"
+        )
+    if info.get("gateway_enabled") is False:
+        return "Cherry Studio 的 API 网关未开启：请打开 Cherry Studio → 设置 → API 网关 并启用服务"
+    is_local = ("://127.0.0.1" in gateway) or ("://localhost" in gateway)
+    if not is_local:
+        return (
+            f"无法连接远程网关（{gateway}）：请确认目标机器的 Cherry Studio 正在运行并已开启 API 网关"
+            "（允许局域网访问），或检查网关地址与密钥"
+        )
+    return f"无法连接本地网关（{gateway}）：请确认 Cherry Studio 正在运行且已开启 API 网关"
+
+
+def _gateway_error_message(cfg, gateway, exc=None):
+    if isinstance(exc, urllib.error.HTTPError) and exc.code in (401, 403):
+        return (
+            f"本地网关鉴权失败（HTTP {exc.code}）：API 网关密钥无效，"
+            "请在 Cherry Studio 重新开启 API 网关，或在配置页填写正确的网关密钥"
+        )
+    hint = _gateway_error_hint(cfg, gateway)
+    if exc is not None and isinstance(exc, urllib.error.HTTPError):
+        return f"本地网关返回错误 HTTP {exc.code}（{gateway}）"
+    if exc is not None:
+        return f"{hint}（{str(exc)[:160]}）"
+    return hint
+
+
+def fetch_models(key, gateway=None):
+    gateway = (gateway or get_gateway_base()).rstrip("/")
     req = urllib.request.Request(
-        GATEWAY + "/models", headers={"Authorization": "Bearer " + key}
+        gateway + "/models", headers={"Authorization": "Bearer " + (key or "")}
     )
     with _opener.open(req, timeout=15) as r:
         data = json.loads(r.read().decode("utf-8"))
@@ -150,8 +524,12 @@ def http_get_json(url, key, timeout=8):
     if key:
         headers["Authorization"] = "Bearer " + key
     req = urllib.request.Request(url, headers=headers)
-    with _ext_opener.open(req, timeout=timeout) as r:
-        return json.loads(r.read().decode("utf-8"))
+    _fetch_limiter.acquire()
+    try:
+        with _ext_opener.open(req, timeout=timeout) as r:
+            return json.loads(r.read().decode("utf-8"))
+    finally:
+        _fetch_limiter.release()
 
 
 def http_get_text(url, timeout=15):
@@ -159,8 +537,12 @@ def http_get_text(url, timeout=15):
         url,
         headers={"Accept": "text/plain, text/markdown, */*", "User-Agent": "CherryModelAvailability/1.0"},
     )
-    with _ext_opener.open(req, timeout=timeout) as r:
-        return r.read().decode("utf-8", "replace")
+    _fetch_limiter.acquire()
+    try:
+        with _ext_opener.open(req, timeout=timeout) as r:
+            return r.read().decode("utf-8", "replace")
+    finally:
+        _fetch_limiter.release()
 
 
 def _num(s):
@@ -168,11 +550,49 @@ def _num(s):
     return float(m.group(0)) if m else None
 
 
+def read_enabled_db_models(cfg=None):
+    """从 Cherry Studio 数据库读取已启用的聊天模型；网关离线时用于兜底模型列表。"""
+    out = []
+    try:
+        conn = sqlite3.connect(f"file:{get_ai_db(cfg)}?mode=ro", uri=True, timeout=3)
+        conn.row_factory = sqlite3.Row
+        try:
+            rows = conn.execute(
+                """
+                select m.provider_id, m.model_id, m.name, m.capabilities,
+                       p.name as provider_name
+                from user_model m
+                join user_provider p on p.provider_id = m.provider_id
+                where p.is_enabled = 1 and m.is_enabled = 1
+                order by p.name collate nocase, m.model_id collate nocase
+                """
+            ).fetchall()
+            for r in rows:
+                mid = f"{r['provider_id']}:{r['model_id']}"
+                caps = str(r["capabilities"] or "").lower().replace(" ", "")
+                low = (mid + " " + (r["name"] or "")).lower()
+                if any(x in caps for x in ('"embedding"', '"rerank"', '"image"', '"tts"', '"audio"')):
+                    continue
+                if any(x in low for x in ("embedding", "rerank", "reranker")):
+                    continue
+                out.append({
+                    "model_id": mid,
+                    "provider_id": r["provider_id"],
+                    "provider": r["provider_name"] or r["provider_id"],
+                    "model": r["model_id"],
+                })
+        finally:
+            conn.close()
+    except Exception:
+        pass
+    return out
+
+
 def read_enabled_providers():
     """读取已启用且配置了模型的 provider 及其首个启用密钥（仅本机使用，不外传）。"""
     out = []
     try:
-        conn = sqlite3.connect(f"file:{AI_DB}?mode=ro", uri=True, timeout=3)
+        conn = sqlite3.connect(f"file:{get_ai_db()}?mode=ro", uri=True, timeout=3)
         conn.row_factory = sqlite3.Row
         try:
             rows = conn.execute(
@@ -227,7 +647,7 @@ def local_usage_today():
     start_ms = int(time.mktime((lt.tm_year, lt.tm_mon, lt.tm_mday, 0, 0, 0, 0, 0, -1))) * 1000
     out = {}
     try:
-        conn = sqlite3.connect(f"file:{AI_DB}?mode=ro", uri=True, timeout=3)
+        conn = sqlite3.connect(f"file:{get_ai_db()}?mode=ro", uri=True, timeout=3)
         try:
             for pid, n, tok, cost, cur in conn.execute(
                 """
@@ -337,25 +757,30 @@ def quota_deepseek(p):
 def quota_teamorouter(p):
     base = (p.get("base") or "https://api.teamorouter.com/v1").rstrip("/")
     root = base[:-3] if base.endswith("/v1") else base
-    bal = http_get_json(root + "/v1/billing/balance", p["key"])
-    b = bal.get("balance") or {}
-    cur = b.get("currency", "USD")
     now = int(time.time())
     lt = time.localtime()
     start = int(time.mktime((lt.tm_year, lt.tm_mon, lt.tm_mday, 0, 0, 0, 0, 0, -1)))
-    details = []
-    try:
-        usage = http_get_json(f"{root}/v1/usage?start_time={start}&end_time={now}", p["key"])
-        costs = http_get_json(f"{root}/v1/billing/costs?start_time={start}&end_time={now}", p["key"])
-        u = usage.get("usage") or {}
-        ca = costs.get("total_amount") or {}
-        details = [
-            {"label": "今日已用", "value": _fmt_money(ca.get("value", 0), ca.get("currency", cur))},
-            {"label": "今日请求", "value": f"{costs.get('requests', usage.get('requests', 0))} 次"},
-            {"label": "今日 tokens", "value": _fmt_tokens(u.get("total_tokens", 0))},
-        ]
-    except Exception:
-        details = [{"label": "今日用量", "value": "获取失败"}]
+    # 余额、今日用量、今日花费三个请求并发发出，减少串行等待
+    with ThreadPoolExecutor(max_workers=_fetch_pool_size(3)) as ex:
+        f_bal = ex.submit(http_get_json, root + "/v1/billing/balance", p["key"])
+        f_usage = ex.submit(http_get_json, f"{root}/v1/usage?start_time={start}&end_time={now}", p["key"])
+        f_costs = ex.submit(http_get_json, f"{root}/v1/billing/costs?start_time={start}&end_time={now}", p["key"])
+        bal = f_bal.result()
+        b = bal.get("balance") or {}
+        cur = b.get("currency", "USD")
+        details = []
+        try:
+            usage = f_usage.result()
+            costs = f_costs.result()
+            u = usage.get("usage") or {}
+            ca = costs.get("total_amount") or {}
+            details = [
+                {"label": "今日已用", "value": _fmt_money(ca.get("value", 0), ca.get("currency", cur))},
+                {"label": "今日请求", "value": f"{costs.get('requests', usage.get('requests', 0))} 次"},
+                {"label": "今日 tokens", "value": _fmt_tokens(u.get("total_tokens", 0))},
+            ]
+        except Exception:
+            details = [{"label": "今日用量", "value": "获取失败"}]
     alert = None
     try:
         alert = {"kind": "balance", "currency": cur, "value": float(b.get("value", 0)), "threshold_key": "teamorouter"}
@@ -409,23 +834,35 @@ def quota_amd(p):
 
 
 def quota_zhipu(p):
-    acct = http_get_json("https://open.bigmodel.cn/api/biz/account/query-customer-account-report", p["key"])
-    if acct.get("success") is False or (acct.get("code") not in (None, 200)):
-        raise RuntimeError(acct.get("msg") or "账户接口返回异常")
-    ad = acct.get("data") or {}
-    try:
-        balance = float(ad.get("availableBalance") if ad.get("availableBalance") is not None else (ad.get("balance") or 0))
-    except (TypeError, ValueError):
-        balance = 0.0
-    packs = []
-    try:
-        pk = http_get_json("https://open.bigmodel.cn/api/biz/tokenAccounts/list/my", p["key"])
-        packs = [
-            r for r in (pk.get("rows") or [])
-            if r.get("displayStatus") == "ACTIVE" or r.get("status") == "EFFECTIVE"
-        ]
-    except Exception:
+    # 账户余额与资源包列表并发查询
+    with ThreadPoolExecutor(max_workers=_fetch_pool_size(2)) as ex:
+        f_acct = ex.submit(
+            http_get_json,
+            "https://open.bigmodel.cn/api/biz/account/query-customer-account-report",
+            p["key"],
+        )
+        f_packs = ex.submit(
+            http_get_json,
+            "https://open.bigmodel.cn/api/biz/tokenAccounts/list/my",
+            p["key"],
+        )
+        acct = f_acct.result()
+        if acct.get("success") is False or (acct.get("code") not in (None, 200)):
+            raise RuntimeError(acct.get("msg") or "账户接口返回异常")
+        ad = acct.get("data") or {}
+        try:
+            balance = float(ad.get("availableBalance") if ad.get("availableBalance") is not None else (ad.get("balance") or 0))
+        except (TypeError, ValueError):
+            balance = 0.0
         packs = []
+        try:
+            pk = f_packs.result()
+            packs = [
+                r for r in (pk.get("rows") or [])
+                if r.get("displayStatus") == "ACTIVE" or r.get("status") == "EFFECTIVE"
+            ]
+        except Exception:
+            packs = []
     token_packs = [r for r in packs if r.get("consumeType") == "TOKENS"]
     times_packs = [r for r in packs if r.get("consumeType") == "TIMES"]
     rem_tok = sum(float(r.get("tokenBalance") or r.get("availableBalance") or 0) for r in token_packs)
@@ -473,18 +910,30 @@ def quota_generic(p):
     origin = base[:-3] if base.endswith("/v1") else base
     last_err = None
     not_found = False
-    for url in (origin + "/v1/user/balance", origin + "/user/balance"):
+
+    def try_get(url):
         try:
-            d = http_get_json(url, p["key"], timeout=8)
+            return "ok", http_get_json(url, p["key"], timeout=8)
         except urllib.error.HTTPError as e:
-            if e.code in (404, 405):
+            return "http", e
+        except Exception as e:
+            return "err", e
+
+    urls = (origin + "/v1/user/balance", origin + "/user/balance")
+    # 两个常见的余额接口路径并发尝试，取先成功者（按固定顺序判断结果）
+    with ThreadPoolExecutor(max_workers=_fetch_pool_size(len(urls))) as ex:
+        outcomes = [f.result() for f in [ex.submit(try_get, u) for u in urls]]
+    for kind, val in outcomes:
+        if kind == "http":
+            if val.code in (404, 405):
                 not_found = True
             else:
-                last_err = e
+                last_err = val
             continue
-        except Exception as e:
-            last_err = e
+        if kind == "err":
+            last_err = val
             continue
+        d = val
         if not isinstance(d, dict) or d.get("balance") is None or "error" in d:
             continue
         cur = d.get("unit") or d.get("currency") or "CNY"
@@ -554,7 +1003,7 @@ def build_quotas():
         r["updated_at"] = now
         return r
 
-    with ThreadPoolExecutor(max_workers=4) as ex:
+    with ThreadPoolExecutor(max_workers=_fetch_pool_size(max(1, len(providers)))) as ex:
         return list(ex.map(fetch, providers))
 
 
@@ -584,13 +1033,14 @@ def refresh_quotas(force=False):
 
 
 def get_quotas():
+    ttl = int(get_config().get("quota_ttl_seconds") or 180)
     with _quota_lock:
         fetched = _quota_state["fetched_at"]
         items = list(_quota_state["providers"])
         old_fp = _quota_state.get("fingerprint")
     fp = _quota_fingerprint()
     changed = fp != old_fp
-    stale = time.time() - fetched > QUOTA_TTL
+    stale = time.time() - fetched > ttl
     if (changed or stale) and not _quota_refresh_lock.locked():
         if fetched == 0 or changed:
             # 服务商列表/配置发生变化时同步刷新，刷新页面即可看到最新用量卡片
@@ -600,23 +1050,141 @@ def get_quotas():
                 items = list(_quota_state["providers"])
         else:
             threading.Thread(target=refresh_quotas, daemon=True).start()
-    return {"fetched_at": fetched, "ttl": QUOTA_TTL, "providers": items}
+    return {"fetched_at": fetched, "ttl": ttl, "providers": items}
 
 
 # ---------------------------------------------------------------------------
 # Telegram 通知
 # ---------------------------------------------------------------------------
 
-def load_telegram_config():
-    try:
-        with open(TELEGRAM_CONFIG, encoding="utf-8") as f:
-            return json.load(f)
-    except Exception:
-        return {"enabled": False}
+def load_telegram_config(cfg=None):
+    c = cfg or get_config()
+    raw_ids = str(c.get("telegram_chat_ids") or "").replace("\n", ",")
+    chat_ids = [x.strip() for x in raw_ids.split(",") if x.strip()]
+    return {
+        "enabled": bool(c.get("telegram_enabled")),
+        "bot_token": str(c.get("telegram_bot_token") or "").strip(),
+        "chat_ids": chat_ids,
+        "notify_recovery": bool(c.get("telegram_notify_recovery", True)),
+        "thresholds": {
+            "deepseek": {"min": float(c.get("telegram_threshold_deepseek", 5.0))},
+            "teamorouter": {"min": float(c.get("telegram_threshold_teamorouter", 2.0))},
+            "amd": {"min": float(c.get("telegram_threshold_amd", 20.0))},
+            "zhipu": {"min": float(c.get("telegram_threshold_zhipu", 10.0))},
+            "zhipu_balance": {"min": float(c.get("telegram_threshold_zhipu_balance", 5.0))},
+        },
+    }
 
 
 def _telegram_ready(cfg):
     return bool(cfg.get("enabled") and cfg.get("bot_token") and cfg.get("chat_ids"))
+
+
+def _prune_old_probes():
+    days = int(get_config().get("retention_days") or 0)
+    if days <= 0:
+        return 0
+    cutoff = int(time.time()) - days * 86400
+    with db() as conn:
+        cur = conn.execute("delete from probes where ts < ?", (cutoff,))
+        return cur.rowcount or 0
+
+
+def apply_config_updates(payload):
+    """校验并保存配置页提交的 JSON，返回 (updates, errors)。"""
+    if not isinstance(payload, dict):
+        return {}, {"_": "请求体需为 JSON 对象"}
+    updates, errors = {}, {}
+    for key in CONFIG_SCHEMA:
+        if key not in payload:
+            continue
+        try:
+            updates[key] = _specify_value(key, payload[key])
+        except ValueError as e:
+            errors[key] = str(e)
+    if payload.get("clear_telegram_bot_token"):
+        updates["telegram_bot_token"] = ""
+    else:
+        token = payload.get("telegram_bot_token")
+        if isinstance(token, str) and token.strip():
+            updates["telegram_bot_token"] = token.strip()
+    if payload.get("clear_gateway_api_key"):
+        updates["gateway_api_key"] = ""
+    else:
+        gkey = payload.get("gateway_api_key")
+        if isinstance(gkey, str) and gkey.strip():
+            updates["gateway_api_key"] = gkey.strip()
+    if errors:
+        return {}, errors
+    now = int(time.time())
+    with db() as conn:
+        for k, v in updates.items():
+            conn.execute(
+                "insert into settings(key, value, updated_at) values(?,?,?) "
+                "on conflict(key) do update set value=excluded.value, updated_at=excluded.updated_at",
+                (k, json.dumps(v, ensure_ascii=False), now),
+            )
+    invalidate_config_cache()
+    if any(k in updates for k in ("gateway_base", "gateway_api_key", "cherry_sqlite")):
+        with _quota_lock:
+            _quota_state["fetched_at"] = 0
+            _quota_state["fingerprint"] = None
+    _fetch_limiter.wake()
+    if "retention_days" in updates:
+        try:
+            _prune_old_probes()
+        except Exception:
+            pass
+    _scheduler_wake.set()
+    return updates, {}
+
+
+def public_config(cfg=None):
+    cfg = cfg or get_config()
+    info = read_cherry_info(cfg)
+    out = dict(cfg)
+    out["telegram_bot_token"] = ""
+    out["gateway_api_key"] = ""
+    out["telegram_bot_token_set"] = bool(cfg.get("telegram_bot_token"))
+    out["gateway_api_key_set"] = bool(cfg.get("gateway_api_key"))
+    out["meta"] = {
+        "cherry_sqlite_effective": info.get("db_path"),
+        "cherry_sqlite_exists": bool(info.get("db_ok")),
+        "cherry_gateway_enabled": info.get("gateway_enabled"),
+        "cherry_gateway_host": info.get("gateway_host") or "",
+        "cherry_gateway_port": info.get("gateway_port"),
+        "cherry_gateway_key_found": bool(info.get("api_key")),
+        "gateway_effective": get_gateway_base(cfg),
+        "gateway_key_available": bool(get_gateway_key(cfg, info)),
+        "telegram_ready": _telegram_ready(load_telegram_config(cfg)),
+        "telegram_config_file": str(TELEGRAM_CONFIG),
+        "telegram_config_file_exists": TELEGRAM_CONFIG.exists(),
+    }
+    return out
+
+
+def test_gateway_connection():
+    cfg = get_config()
+    info = read_cherry_info(cfg)
+    gateway = get_gateway_base(cfg)
+    key = get_gateway_key(cfg, info)
+    if not key:
+        hint = _gateway_error_hint(cfg, gateway)
+        return {
+            "ok": False,
+            "gateway": gateway,
+            "error": hint if not info.get("db_ok") else
+            "未找到 API 网关密钥：请在 Cherry Studio 中开启 API 网关，或在上方手动填写网关密钥",
+        }
+    try:
+        models = fetch_models(key, gateway)
+        return {"ok": True, "gateway": gateway, "models": len(models)}
+    except Exception as e:
+        return {
+            "ok": False,
+            "gateway": gateway,
+            "error": _gateway_error_message(cfg, gateway, e),
+        }
 
 
 def send_telegram_to(chat_id, text):
@@ -703,10 +1271,13 @@ def notify_model_results(results):
     cfg = load_telegram_config()
     if not _telegram_ready(cfg) or not results:
         return
+    fail_threshold = max(1, int(get_config().get("model_fail_threshold") or 2))
     recovery = bool(cfg.get("notify_recovery", True))
     now = int(time.time())
     gw_down = all(
-        (not r["ok"]) and r["status"] == 0 and "本地网关不可达" in (r.get("error") or "")
+        (not r["ok"]) and r["status"] == 0 and any(
+            k in (r.get("error") or "") for k in ("本地网关不可达", "本地网关鉴权失败", "本地网关返回错误")
+        )
         for r in results
     )
     with db() as conn:
@@ -758,7 +1329,7 @@ def notify_model_results(results):
         ok_streaks[mid] = ok_streak
 
     qualified = sorted(
-        [mid for mid in result_by_id if (not result_by_id[mid]["ok"]) and streaks[mid] >= 2],
+        [mid for mid in result_by_id if (not result_by_id[mid]["ok"]) and streaks[mid] >= fail_threshold],
         key=label,
     )
     newly = [mid for mid in qualified if not notified[mid]]
@@ -778,8 +1349,8 @@ def notify_model_results(results):
     if gateway_was_down:
         send_telegram("✅ 本地 API 网关已恢复，模型探测恢复正常。\n时间：" + _ts_str(now))
     if newly:
-        # 只提醒本次新达到「连续两次失败」的模型；已通知过且尚未恢复的模型不重复提醒
-        lines = [f"⚠️ {len(newly)} 个模型连续两次探测失败"]
+        # 只提醒本次新达到连续失败阈值的模型；已通知过且尚未恢复的模型不重复提醒
+        lines = [f"⚠️ {len(newly)} 个模型连续 {fail_threshold} 次探测失败"]
         for mid in newly:
             r = result_by_id[mid]
             err = (r.get("error") or "").strip()[:80]
@@ -1080,20 +1651,29 @@ def telegram_command_reply(text):
 
 
 def telegram_bot_loop():
-    cfg = load_telegram_config()
-    if not _telegram_ready(cfg):
-        return
-    token = cfg["bot_token"]
-    allowed = {str(c) for c in (cfg.get("chat_ids") or [])}
+    """常驻轮询线程：配置页保存/修改/关闭 Telegram 后自动生效，无需重启。"""
+    sig = None
     offset = None
-    # 丢弃历史积压消息，避免回复很久以前的消息
-    try:
-        data = _telegram_get(token, "getUpdates", {"timeout": 0, "limit": 100}, timeout=15)
-        for u in data.get("result", []):
-            offset = max(offset or 0, int(u.get("update_id", 0)) + 1)
-    except Exception:
-        pass
     while True:
+        cfg = load_telegram_config()
+        if not _telegram_ready(cfg):
+            sig = None
+            offset = None
+            time.sleep(5)
+            continue
+        token = cfg["bot_token"]
+        allowed = {str(c) for c in (cfg.get("chat_ids") or [])}
+        cur_sig = (token, tuple(sorted(allowed)))
+        if cur_sig != sig:
+            sig = cur_sig
+            offset = None
+            # 丢弃历史积压消息，避免回复很久以前的消息
+            try:
+                data = _telegram_get(token, "getUpdates", {"timeout": 0, "limit": 100}, timeout=15)
+                for u in data.get("result", []):
+                    offset = max(offset or 0, int(u.get("update_id", 0)) + 1)
+            except Exception:
+                pass
         try:
             params = {"timeout": 25, "allowed_updates": json.dumps(["message"])}
             if offset is not None:
@@ -1118,8 +1698,11 @@ def telegram_bot_loop():
             time.sleep(5)
 
 
-def probe_one(key, model_id):
+def probe_one(key, model_id, gateway=None, timeout=None):
     t0 = time.time()
+    cfg = get_config()
+    gateway = (gateway or get_gateway_base(cfg)).rstrip("/")
+    timeout = float(timeout or cfg.get("probe_timeout_seconds") or 45)
     payload = {
         "model": model_id,
         "messages": [{"role": "user", "content": "ping"}],
@@ -1127,14 +1710,14 @@ def probe_one(key, model_id):
         "stream": False,
     }
     req = urllib.request.Request(
-        GATEWAY + "/chat/completions",
+        gateway + "/chat/completions",
         data=json.dumps(payload).encode(),
-        headers={"Authorization": "Bearer " + key, "Content-Type": "application/json"},
+        headers={"Authorization": "Bearer " + (key or ""), "Content-Type": "application/json"},
         method="POST",
     )
     status, ok, err = 0, 0, ""
     try:
-        with _opener.open(req, timeout=PROBE_TIMEOUT) as r:
+        with _opener.open(req, timeout=timeout) as r:
             r.read()
             status = r.status
             ok = 1 if 200 <= status < 300 else 0
@@ -1165,14 +1748,26 @@ def run_probe(reason="scheduled"):
             return False
         _state["probing"] = True
     try:
-        key, providers = read_cherry_config()
+        cfg = get_config()
+        gateway = get_gateway_base(cfg)
+        info = read_cherry_info(cfg)
+        key = get_gateway_key(cfg, info)
+        providers = info.get("providers") or {}
+        workers = max(1, min(32, int(cfg.get("probe_workers") or 6)))
+        timeout = float(cfg.get("probe_timeout_seconds") or 45)
+        retention_days = int(cfg.get("retention_days") or 0)
         listed = None
         gw_err = None
         try:
-            listed = fetch_models(key)
+            listed = fetch_models(key, gateway)
         except Exception as e:
-            gw_err = f"本地网关不可达: {e}"
+            msg = _gateway_error_message(cfg, gateway, e)
+            if msg.startswith("本地网关鉴权失败") or msg.startswith("本地网关返回错误"):
+                gw_err = msg
+            else:
+                gw_err = "本地网关不可达: " + msg
 
+        fallback_models = read_enabled_db_models(cfg) if listed is None else []
         with db() as conn:
             if listed is not None:
                 seen = set()
@@ -1212,12 +1807,34 @@ def run_probe(reason="scheduled"):
                             [("model:" + s,) for s in stale],
                         )
             else:
-                model_ids = [r["model_id"] for r in conn.execute("select model_id from models")]
+                # Cherry Studio 网关离线：优先保留已缓存的模型列表；
+                # 若数据库可读（本机或挂载的远程数据目录），也从 user_model 补充/刷新模型信息
+                now_ts = int(time.time())
+                for m in fallback_models:
+                    conn.execute(
+                        """
+                        insert into models(model_id, provider_id, provider, model, owned_by, first_seen, last_seen)
+                        values(?,?,?,?,?,?,?)
+                        on conflict(model_id) do update set
+                            provider_id=excluded.provider_id, provider=excluded.provider,
+                            model=excluded.model, last_seen=excluded.last_seen
+                        """,
+                        (
+                            m["model_id"], m["provider_id"], m["provider"], m["model"],
+                            "", now_ts, now_ts,
+                        ),
+                    )
+                model_ids = [
+                    r["model_id"]
+                    for r in conn.execute(
+                        "select model_id from models order by provider collate nocase, model collate nocase"
+                    )
+                ]
 
         if listed is not None:
             results = []
-            with ThreadPoolExecutor(max_workers=MAX_WORKERS) as ex:
-                futs = [ex.submit(probe_one, key, mid) for mid in model_ids]
+            with ThreadPoolExecutor(max_workers=workers) as ex:
+                futs = [ex.submit(probe_one, key, mid, gateway, timeout) for mid in model_ids]
                 for f in as_completed(futs):
                     results.append(f.result())
         else:
@@ -1236,6 +1853,8 @@ def run_probe(reason="scheduled"):
                     for r in results
                 ],
             )
+            if retention_days > 0:
+                conn.execute("delete from probes where ts < ?", (ts - retention_days * 86400,))
         with _lock:
             _state.update(gateway_ok=gw_err is None, last_probe=ts, last_error=gw_err)
         try:
@@ -1255,7 +1874,11 @@ def scheduler():
     threading.Thread(target=telegram_bot_loop, daemon=True).start()
     run_probe("startup")
     while True:
-        time.sleep(INTERVAL)
+        interval = max(30, int(get_config().get("probe_interval_seconds") or 600))
+        if _scheduler_wake.wait(interval):
+            # 配置页保存后重新计时，使新的刷新周期立即按新间隔生效
+            _scheduler_wake.clear()
+            continue
         threading.Thread(target=refresh_quotas, daemon=True).start()
         threading.Thread(target=refresh_pricing, daemon=True).start()
         run_probe("scheduled")
@@ -1603,7 +2226,7 @@ def fetch_all_prices():
             base.update(status="error", error=str(e)[:200])
         return base
 
-    with ThreadPoolExecutor(max_workers=4) as ex:
+    with ThreadPoolExecutor(max_workers=_fetch_pool_size(len(PRICING_SOURCES))) as ex:
         return list(ex.map(run, PRICING_SOURCES))
 
 
@@ -1619,10 +2242,11 @@ def refresh_pricing(force=False):
 
 
 def get_pricing():
+    ttl = int(get_config().get("pricing_ttl_seconds") or 600)
     with _pricing_lock:
         fetched = _pricing_state["fetched_at"]
         providers = list(_pricing_state["providers"])
-    if time.time() - fetched > PRICING_TTL and not _pricing_refresh_lock.locked():
+    if time.time() - fetched > ttl and not _pricing_refresh_lock.locked():
         if fetched == 0:
             refresh_pricing()
         else:
@@ -1630,7 +2254,7 @@ def get_pricing():
         with _pricing_lock:
             fetched = _pricing_state["fetched_at"]
             providers = list(_pricing_state["providers"])
-    return {"fetched_at": fetched, "ttl": PRICING_TTL, "providers": providers}
+    return {"fetched_at": fetched, "ttl": ttl, "providers": providers}
 
 
 def build_pricing_data():
@@ -1754,6 +2378,7 @@ def build_data(raw_hours=24):
     with _lock:
         state = dict(_state)
 
+    cfg = get_config()
     return {
         "now": now,
         "hours": hours,
@@ -1769,8 +2394,8 @@ def build_data(raw_hours=24):
             "last_probe": state["last_probe"],
             "last_error": state["last_error"],
         },
-        "interval": INTERVAL,
-        "gateway": GATEWAY,
+        "interval": max(30, int(cfg.get("probe_interval_seconds") or 600)),
+        "gateway": get_gateway_base(cfg),
     }
 
 
@@ -1801,6 +2426,13 @@ class Handler(BaseHTTPRequestHandler):
                 self._send(404, b"pricing.html not found", "text/plain; charset=utf-8")
                 return
             self._send(200, body, "text/html; charset=utf-8")
+        elif u.path in ("/config", "/config.html"):
+            try:
+                body = (BASE_DIR / "config.html").read_bytes()
+            except OSError:
+                self._send(404, b"config.html not found", "text/plain; charset=utf-8")
+                return
+            self._send(200, body, "text/html; charset=utf-8")
         elif u.path in ("/favicon.svg", "/favicon.ico"):
             try:
                 body = (BASE_DIR / "favicon.svg").read_bytes()
@@ -1818,6 +2450,9 @@ class Handler(BaseHTTPRequestHandler):
         elif u.path == "/api/pricing":
             body = json.dumps(build_pricing_data(), ensure_ascii=False).encode()
             self._send(200, body, "application/json; charset=utf-8")
+        elif u.path == "/api/config":
+            body = json.dumps(public_config(), ensure_ascii=False).encode()
+            self._send(200, body, "application/json; charset=utf-8")
         elif u.path == "/api/data":
             hours = parse_qs(u.query).get("hours", ["24"])[0]
             body = json.dumps(build_data(hours), ensure_ascii=False).encode()
@@ -1827,6 +2462,16 @@ class Handler(BaseHTTPRequestHandler):
             self._send(200, body, "application/json; charset=utf-8")
         else:
             self._send(404, b"not found", "text/plain; charset=utf-8")
+
+    def _read_json_body(self):
+        try:
+            n = int(self.headers.get("Content-Length") or 0)
+        except ValueError:
+            n = 0
+        raw = self.rfile.read(min(max(n, 0), 1024 * 1024))
+        if not raw:
+            return {}
+        return json.loads(raw.decode("utf-8"))
 
     def do_POST(self):
         u = urlparse(self.path)
@@ -1851,6 +2496,48 @@ class Handler(BaseHTTPRequestHandler):
                 body = json.dumps({"ok": True, "providers_ok": ok, "providers_total": len(res["providers"])}).encode()
             except Exception as e:
                 body = json.dumps({"ok": False, "error": str(e)[:200]}).encode()
+            self._send(200, body, "application/json; charset=utf-8")
+        elif u.path == "/api/config":
+            try:
+                payload = self._read_json_body()
+                updates, errors = apply_config_updates(payload)
+                if errors:
+                    body = json.dumps({"ok": False, "errors": errors}, ensure_ascii=False).encode()
+                    self._send(400, body, "application/json; charset=utf-8")
+                    return
+                body = json.dumps({"ok": True, "config": public_config()}, ensure_ascii=False).encode()
+            except Exception as e:
+                body = json.dumps({"ok": False, "errors": {"_": str(e)[:200]}}, ensure_ascii=False).encode()
+                self._send(400, body, "application/json; charset=utf-8")
+                return
+            self._send(200, body, "application/json; charset=utf-8")
+        elif u.path == "/api/config/reset":
+            try:
+                with db() as conn:
+                    conn.execute("delete from settings")
+                invalidate_config_cache()
+                with _quota_lock:
+                    _quota_state["fetched_at"] = 0
+                    _quota_state["fingerprint"] = None
+                _scheduler_wake.set()
+                body = json.dumps({"ok": True, "config": public_config()}, ensure_ascii=False).encode()
+            except Exception as e:
+                body = json.dumps({"ok": False, "error": str(e)[:200]}, ensure_ascii=False).encode()
+            self._send(200, body, "application/json; charset=utf-8")
+        elif u.path == "/api/config/test-telegram":
+            tg = load_telegram_config()
+            if not _telegram_ready(tg):
+                body = json.dumps({"ok": False, "error": "请先启用 Telegram 通知并填写 Bot Token 和 Chat ID"}, ensure_ascii=False).encode()
+            else:
+                msg = "🔔 模型可用性看板测试通知\nTelegram 告警链路正常。\n时间：" + time.strftime("%Y-%m-%d %H:%M:%S")
+                ok = send_telegram(msg)
+                body = json.dumps(
+                    {"ok": ok, "error": "" if ok else "发送失败，请检查 Bot Token、Chat ID 及网络/代理"},
+                    ensure_ascii=False,
+                ).encode()
+            self._send(200, body, "application/json; charset=utf-8")
+        elif u.path == "/api/config/test-gateway":
+            body = json.dumps(test_gateway_connection(), ensure_ascii=False).encode()
             self._send(200, body, "application/json; charset=utf-8")
         else:
             self._send(404, b"not found", "text/plain; charset=utf-8")
@@ -1886,8 +2573,10 @@ def main():
 
     threading.Thread(target=scheduler, daemon=True).start()
     srv = ThreadingHTTPServer((HOST, PORT), Handler)
+    cfg = get_config()
     print(
-        f"[model-availability] http://{HOST}:{PORT}  interval={INTERVAL}s  gateway={GATEWAY}",
+        f"[model-availability] http://{HOST}:{PORT}  interval={cfg.get('probe_interval_seconds')}s  "
+        f"gateway={get_gateway_base(cfg)}",
         flush=True,
     )
     try:

@@ -43,21 +43,35 @@
   h2 { font-size: 15px; margin: 0; }
   .sub { color: var(--muted); font-size: 12.5px; margin: 0; }
   .actions { display: flex; align-items: center; gap: 10px; }
-  .navlink, button {
+  .navlink {
+    font-size: 13px; color: var(--muted); text-decoration: none; white-space: nowrap;
+  }
+  .navlink:hover { color: var(--text); text-decoration: underline; }
+  button {
     font: inherit; color: var(--text); background: var(--panel); border: 1px solid var(--border);
     border-radius: 8px; padding: 6px 12px; cursor: pointer; box-shadow: var(--shadow);
     text-decoration: none; white-space: nowrap;
   }
-  .navlink:hover, button:hover { border-color: var(--muted); }
-  #themeBtn { display: inline-flex; align-items: center; gap: 6px; box-shadow: var(--shadow); }
-  #themeBtn .theme-icon { font-size: 13px; line-height: 1; }
+  button:hover { border-color: var(--muted); }
   button:disabled { opacity: .55; cursor: default; }
   button.primary { background: var(--text); color: var(--bg); border-color: var(--text); }
+  .fab-stack {
+    position: fixed; right: 20px; bottom: 20px; z-index: 60;
+    display: flex; flex-direction: column; align-items: center; gap: 10px;
+  }
+  .fab {
+    width: 44px; height: 44px; border-radius: 50%; padding: 0;
+    display: inline-flex; align-items: center; justify-content: center;
+    background: var(--panel); color: var(--text); border: 1px solid var(--border);
+    box-shadow: 0 4px 16px rgba(0,0,0,.18); font-size: 18px; line-height: 1;
+  }
+  .fab:hover { border-color: var(--muted); }
+  .fab[hidden] { display: none; }
+  #themeBtn .theme-icon { font-size: 18px; line-height: 1; }
   .panel { background: var(--panel); border: 1px solid var(--border); border-radius: 12px; padding: 16px; margin-bottom: 16px; box-shadow: var(--shadow); }
   .panel-head { display: flex; justify-content: space-between; align-items: center; gap: 10px; flex-wrap: wrap; margin-bottom: 6px; }
   .phead { display: flex; align-items: center; gap: 10px; }
   .pmeta { display: flex; align-items: center; gap: 12px; font-size: 12.5px; }
-  .pmeta a, .navlink { color: var(--text); }
   .pmeta a { color: var(--muted); text-decoration: none; }
   .pmeta a:hover { color: var(--text); text-decoration: underline; }
   .pill { display: inline-flex; align-items: center; gap: 6px; font-size: 12px; padding: 2px 9px; border-radius: 999px; border: 1px solid var(--border); color: var(--muted); white-space: nowrap; }
@@ -88,7 +102,8 @@
     h1 { font-size: 19px; }
     .sub { font-size: 11.5px; overflow-wrap: anywhere; }
     .actions { width: 100%; flex-wrap: wrap; }
-    #themeBtn .theme-label { display: none; }
+    .fab-stack { right: 14px; bottom: 14px; gap: 8px; }
+    .fab { width: 42px; height: 42px; font-size: 17px; }
     .panel { padding: 12px; border-radius: 10px; margin-bottom: 12px; }
     .price-row { grid-template-columns: 1fr; gap: 4px; }
     .price-values { justify-content: flex-start; }
@@ -104,13 +119,18 @@
       <p class="sub" id="subtitle">正在加载价格…</p>
     </div>
     <div class="actions">
-      <button id="themeBtn" type="button" title="主题：跟随系统"><span class="theme-icon">◐</span><span class="theme-label">跟随系统</span></button>
+      <a class="navlink" href="/config">配置</a>
       <a class="navlink" href="/">← 返回看板</a>
       <button class="primary" id="refreshBtn" type="button">刷新价格</button>
     </div>
   </header>
   <div id="providers"><div class="panel"><div class="empty">正在加载…</div></div></div>
   <footer>价格实时拉取自各平台官方价格接口或定价文档；单位为每百万 tokens。不同平台币种不同，请留意各自标注。<br>DeepSeek 高峰时段：北京时间工作日 9:00-12:00、14:00-18:00，其余时段（含周末）为空闲半价。</footer>
+</div>
+
+<div class="fab-stack">
+  <button class="fab" id="backTopBtn" type="button" title="回到顶部" aria-label="回到顶部" hidden>↑</button>
+  <button class="fab" id="themeBtn" type="button" title="主题：跟随系统" aria-label="主题：跟随系统"><span class="theme-icon">◐</span></button>
 </div>
 <script>
 (function () {
@@ -229,8 +249,8 @@
     if (btn) {
       const icon = pref === 'light' ? '☀' : pref === 'dark' ? '☾' : '◐';
       const label = pref === 'light' ? '浅色' : pref === 'dark' ? '深色' : '跟随系统';
-      btn.querySelector('.theme-icon').textContent = icon;
-      btn.querySelector('.theme-label').textContent = label;
+      const iconEl = btn.querySelector('.theme-icon');
+      if (iconEl) iconEl.textContent = icon;
       btn.title = '主题：' + label + '（点击切换）';
       btn.setAttribute('aria-label', '主题：' + label);
     }
@@ -248,6 +268,16 @@
   }
   window.addEventListener('storage', (e) => { if (e.key === THEME_KEY) applyTheme(); });
   applyTheme();
+
+  const backTopBtn = $('#backTopBtn');
+  function updateBackTop() {
+    if (backTopBtn) backTopBtn.hidden = window.scrollY < 300;
+  }
+  if (backTopBtn) {
+    backTopBtn.addEventListener('click', () => window.scrollTo({ top: 0, behavior: 'smooth' }));
+    window.addEventListener('scroll', updateBackTop, { passive: true });
+    updateBackTop();
+  }
 
   load();
   setInterval(load, 30000);

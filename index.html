@@ -78,13 +78,30 @@
   button:disabled { opacity: .55; cursor: default; }
   button.primary { background: var(--text); color: var(--bg); border-color: var(--text); }
   .navlink {
-    font-size: 12.5px; color: var(--text); text-decoration: none; background: var(--panel);
-    border: 1px solid var(--border); border-radius: 8px; padding: 6px 12px;
-    box-shadow: var(--shadow); white-space: nowrap;
+    font-size: 13px; color: var(--muted); text-decoration: none; white-space: nowrap;
   }
-  .navlink:hover { border-color: var(--muted); }
-  #themeBtn { display: inline-flex; align-items: center; gap: 6px; white-space: nowrap; box-shadow: var(--shadow); }
-  #themeBtn .theme-icon { font-size: 13px; line-height: 1; }
+  .navlink:hover { color: var(--text); text-decoration: underline; }
+  .gateway-alert {
+    display: flex; justify-content: space-between; align-items: center; gap: 12px; flex-wrap: wrap;
+    background: var(--red-soft); border: 1px solid color-mix(in srgb, var(--red) 40%, var(--border));
+    border-radius: 12px; padding: 10px 14px; margin-bottom: 16px; font-size: 13px;
+  }
+  .gateway-alert[hidden] { display: none; }
+  .gateway-alert .msg { flex: 1; min-width: 200px; overflow-wrap: anywhere; }
+  .gateway-alert .navlink { flex: 0 0 auto; color: var(--text); font-weight: 550; }
+  .fab-stack {
+    position: fixed; right: 20px; bottom: 20px; z-index: 60;
+    display: flex; flex-direction: column; align-items: center; gap: 10px;
+  }
+  .fab {
+    width: 44px; height: 44px; border-radius: 50%; padding: 0;
+    display: inline-flex; align-items: center; justify-content: center;
+    background: var(--panel); color: var(--text); border: 1px solid var(--border);
+    box-shadow: 0 4px 16px rgba(0,0,0,.18); font-size: 18px; line-height: 1;
+  }
+  .fab:hover { border-color: var(--muted); }
+  .fab[hidden] { display: none; }
+  #themeBtn .theme-icon { font-size: 18px; line-height: 1; }
   .pill {
     display: inline-flex; align-items: center; gap: 6px;
     font-size: 12.5px; padding: 4px 10px; border-radius: 999px;
@@ -248,7 +265,8 @@
     header { margin-bottom: 14px; gap: 10px; }
     .sub { font-size: 11.5px; overflow-wrap: anywhere; }
     .actions { width: 100%; flex-wrap: wrap; }
-    #themeBtn .theme-label { display: none; }
+    .fab-stack { right: 14px; bottom: 14px; gap: 8px; }
+    .fab { width: 42px; height: 42px; font-size: 17px; }
     .cards { gap: 8px; }
     .card { padding: 11px 12px; border-radius: 10px; }
     .card .value { font-size: 20px; }
@@ -304,14 +322,17 @@
   <header>
     <div>
       <h1>模型可用性看板</h1>
+      <p class="sub">自动探测 Cherry Studio 中各模型的可用性，汇总平台余额、实时价格与综合推荐；探测周期、通知等可在配置页调整。</p>
     </div>
     <div class="actions">
-      <button id="themeBtn" type="button" title="主题：跟随系统"><span class="theme-icon">◐</span><span class="theme-label">跟随系统</span></button>
+      <a class="navlink" href="/config">配置</a>
       <a class="navlink" href="/pricing">价格页 ↗</a>
       <span class="pill" id="statusPill"><i></i><span>加载中</span></span>
       <button class="primary" id="probeBtn" type="button">立即探测</button>
     </div>
   </header>
+
+  <div class="gateway-alert" id="gatewayAlert" hidden></div>
 
   <section class="cards" id="cards"></section>
 
@@ -378,7 +399,12 @@
     </div>
   </section>
 
-  <footer>探测方式：经本地 Cherry Studio API 网关发送 max_tokens=1 的最小请求；HTTP 200 记为可用，其余（限流、额度、超时等）记为不可用。</footer>
+  <footer>探测方式：经 Cherry Studio API 网关（支持本机或局域网远程）发送 max_tokens=1 的最小请求；HTTP 200 记为可用，其余（限流、额度、超时等）记为不可用。刷新周期、网关、Telegram 通知等可在配置页调整。</footer>
+</div>
+
+<div class="fab-stack">
+  <button class="fab" id="backTopBtn" type="button" title="回到顶部" aria-label="回到顶部" hidden>↑</button>
+  <button class="fab" id="themeBtn" type="button" title="主题：跟随系统" aria-label="主题：跟随系统"><span class="theme-icon">◐</span></button>
 </div>
 
 <script>
@@ -440,6 +466,17 @@
     else if (s.gateway_ok === true) { cls = 'ok'; txt = '网关正常'; }
     pill.className = 'pill ' + cls;
     pill.innerHTML = '<i></i><span>' + esc(txt) + '</span>';
+
+    const alertEl = $('#gatewayAlert');
+    if (s.gateway_ok === false) {
+      alertEl.hidden = false;
+      alertEl.innerHTML = '<span class="msg">' +
+        esc(s.last_error || '本地 API 网关不可达，请确认 Cherry Studio 正在运行并已开启 API 网关。') +
+        '</span><a class="navlink" href="/config">打开配置页</a>';
+    } else {
+      alertEl.hidden = true;
+      alertEl.innerHTML = '';
+    }
 
     $('#probeBtn').disabled = !!s.probing;
   }
@@ -805,8 +842,8 @@
     if (btn) {
       const icon = pref === 'light' ? '☀' : pref === 'dark' ? '☾' : '◐';
       const label = pref === 'light' ? '浅色' : pref === 'dark' ? '深色' : '跟随系统';
-      btn.querySelector('.theme-icon').textContent = icon;
-      btn.querySelector('.theme-label').textContent = label;
+      const iconEl = btn.querySelector('.theme-icon');
+      if (iconEl) iconEl.textContent = icon;
       btn.title = '主题：' + label + '（点击切换）';
       btn.setAttribute('aria-label', '主题：' + label);
     }
@@ -824,6 +861,16 @@
   }
   window.addEventListener('storage', (e) => { if (e.key === THEME_KEY) applyTheme(); });
   applyTheme();
+
+  const backTopBtn = $('#backTopBtn');
+  function updateBackTop() {
+    if (backTopBtn) backTopBtn.hidden = window.scrollY < 300;
+  }
+  if (backTopBtn) {
+    backTopBtn.addEventListener('click', () => window.scrollTo({ top: 0, behavior: 'smooth' }));
+    window.addEventListener('scroll', updateBackTop, { passive: true });
+    updateBackTop();
+  }
 
   load();
   setInterval(() => {

@@ -11,7 +11,7 @@ ENV PYTHONUNBUFFERED=1 \
 
 WORKDIR /app
 
-COPY app.py index.html pricing.html favicon.svg apple-touch-icon.png pricing.json capability.json ./
+COPY app.py index.html pricing.html config.html favicon.svg apple-touch-icon.png pricing.json capability.json ./
 
 RUN mkdir -p /data
 VOLUME ["/data"]

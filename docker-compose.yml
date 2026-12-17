@@ -24,9 +24,10 @@ services:
       NO_PROXY: host.docker.internal,localhost,127.0.0.1
       no_proxy: host.docker.internal,localhost,127.0.0.1
     volumes:
-      # 历史数据、Telegram 配置（需要提前放好 data/telegram.json）
+      # 历史数据与配置页设置（SQLite）
       - ./data:/data
       # Cherry Studio 数据目录（只读挂载，用于读取网关密钥、服务商密钥与模型列表）
-      - ${CHERRY_DATA_DIR:-./cherrystudio-data}:/cherrystudio:ro
+      # 默认 macOS 路径；Linux / Windows 请在 .env 中设置 CHERRY_DATA_DIR
+      - ${CHERRY_DATA_DIR:-${HOME}/Library/Application Support/CherryStudio/Data}:/cherrystudio:ro
     extra_hosts:
       - "host.docker.internal:host-gateway"
