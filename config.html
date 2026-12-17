@@ -154,7 +154,7 @@
   <header>
     <div>
       <h1>配置</h1>
-      <p class="sub">修改后立即生效并保存到本地数据库，无需重启服务；未保存时使用环境变量默认值。</p>
+      <p class="sub">修改后立即生效并保存到数据库，无需重启服务；未保存时使用环境变量默认值。</p>
     </div>
     <div class="actions">
       <a class="navlink" href="/">← 返回看板</a>
@@ -304,8 +304,8 @@
       <div class="field-grid">
         <div class="field">
           <label class="title" for="gateway_base">API 网关地址</label>
-          <input id="gateway_base" name="gateway_base" type="text" spellcheck="false" placeholder="http://127.0.0.1:23333/v1">
-          <div class="desc">例如 <code>http://atlas.local:23333/v1</code>。对方需开启 API 网关并开启「允许其他设备通过局域网访问」。Docker 访问本机可用 <code>http://host.docker.internal:23333/v1</code>。</div>
+          <input id="gateway_base" name="gateway_base" type="text" spellcheck="false" placeholder="http://<网关主机>:23333/v1">
+          <div class="desc">例如 <code>http://192.168.1.100:23333/v1</code>。网关与本服务不在同一台机器时，需在 Cherry Studio 中开启 API 网关，并开启「允许其他设备通过局域网访问」。</div>
         </div>
         <div class="field">
           <label class="title" for="gateway_api_key">网关密钥</label>
@@ -322,7 +322,7 @@
       </div>
       <div id="providersBox"><div class="empty-note">读取中…</div></div>
       <div class="desc" style="margin-top:10px">
-        密钥只保存在本机数据库中，不会在页面上回显，也不会出现在接口返回里。「类型」决定使用哪种余额查询方式；留空则尝试通用接口（兼容 One-API / New-API）。
+        密钥只保存在本服务的数据库中，不会在页面上回显，也不会出现在接口返回里。「类型」决定使用哪种余额查询方式；留空则尝试通用接口（兼容 One-API / New-API）。
         还没出现服务商？先填好网关并点击上方「立即探测一轮」。
       </div>
     </section>
@@ -337,7 +337,7 @@
   </div>
 
   <footer>
-    配置保存在本机 SQLite（与历史数据同一数据库文件）中；旧的 <code>telegram.json</code> 仍会作为默认值读取，配置页保存后以配置页为准。<br>
+    配置保存在 SQLite（与历史数据同一数据库文件）中；旧的 <code>telegram.json</code> 仍会作为默认值读取，配置页保存后以配置页为准。<br>
     看板的模型探测依赖 Cherry Studio 正在运行并在「设置 → API 网关」开启服务。
   </footer>
 </div>
@@ -526,7 +526,7 @@
     clearKey.parentElement.style.opacity = cfg.gateway_api_key_set ? '1' : '.55';
 
     const meta = cfg.meta || {};
-    form.elements.gateway_base.placeholder = meta.gateway_effective || 'http://127.0.0.1:23333/v1';
+    form.elements.gateway_base.placeholder = meta.gateway_effective || 'http://<网关主机>:23333/v1';
     renderProviders(cfg);
     renderMeta(meta, cfg);
   }

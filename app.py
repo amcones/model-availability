@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
 """Cherry Studio 模型可用性看板。
 
-后台定时通过本地 API 网关（默认 127.0.0.1:23333）给每个已启用模型发一条
-max_tokens=1 的最小请求，把结果写入本地 SQLite，并提供一个网页看板展示
+后台定时通过 Cherry Studio 的 API 网关（默认 http://127.0.0.1:23333/v1）给每个已启用模型发一条
+max_tokens=1 的最小请求，把结果写入 SQLite，并提供一个网页看板展示
 不同时段的可用性。只依赖 Python 标准库。
 """
 import hashlib
@@ -202,7 +202,7 @@ _config_lock = threading.Lock()
 _config_cache = None
 _scheduler_wake = threading.Event()
 
-# 本地回环请求不走代理，避免被代理软件截走；外部平台请求走环境变量里的代理
+# 访问 API 网关的请求不走代理（网关通常在内网）；外部平台请求走环境变量里的代理
 _opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
 _ext_opener = urllib.request.build_opener()
 
@@ -359,6 +359,14 @@ def get_config():
 
 
 
+GATEWAY_ERR_PREFIX = "API 网关"
+# 历史探测记录里可能还是旧文案，判断「网关整体异常」时一并识别
+GATEWAY_ERR_MARKERS = (
+    "API 网关不可达", "API 网关鉴权失败", "API 网关拒绝访问", "API 网关拒绝局域网访问", "API 网关返回错误",
+    "本地网关不可达", "本地网关鉴权失败", "本地网关拒绝访问", "本地网关拒绝局域网访问", "本地网关返回错误",
+)
+
+
 def get_gateway_base(cfg=None):
     cfg = cfg or get_config()
     g = (cfg.get("gateway_base") or "").strip().rstrip("/")
@@ -371,13 +379,10 @@ def get_gateway_key(cfg=None):
 
 
 def _gateway_error_hint(cfg, gateway):
-    is_local = ("://127.0.0.1" in gateway) or ("://localhost" in gateway)
-    if not is_local:
-        return (
-            f"无法连接网关（{gateway}）：请确认目标机器上的 Cherry Studio 正在运行并已开启 API 网关"
-            "（允许局域网访问），或检查网关地址与密钥"
-        )
-    return f"无法连接本地网关（{gateway}）：请确认 Cherry Studio 正在运行且已开启 API 网关"
+    return (
+        f"API 网关不可达（{gateway}）：请确认 Cherry Studio 正在运行并已开启 API 网关"
+        "（网关在其他机器上时需允许局域网访问），并检查网关地址与密钥"
+    )
 
 
 def _gateway_error_message(cfg, gateway, exc=None):
@@ -391,19 +396,19 @@ def _gateway_error_message(cfg, gateway, exc=None):
         if exc.code in (401, 403):
             if "lan" in low and ("forbidden" in low or "not reachable" in low):
                 return (
-                    "本地网关拒绝局域网访问（HTTP 403）：请在目标 Cherry Studio 的「设置 → API 网关」中"
+                    "API 网关拒绝局域网访问（HTTP 403）：请在 Cherry Studio 的「设置 → API 网关」中"
                     "开启允许其他设备通过局域网访问，并确认网关处于运行状态后重试"
                 )
             if exc.code == 401 or "unauthorized" in low or "invalid api key" in low:
                 return (
-                    f"本地网关鉴权失败（HTTP {exc.code}）：API 网关密钥无效，"
-                    "请在 Cherry Studio 重新开启 API 网关，或在配置页填写正确的网关密钥"
+                    f"API 网关鉴权失败（HTTP {exc.code}）：网关密钥无效，"
+                    "请在配置页填写正确的网关密钥"
                 )
             return (
-                "本地网关拒绝访问（HTTP 403）：如通过局域网/远程地址访问，请在 Cherry Studio 的"
-                "「设置 → API 网关」开启允许其他设备通过局域网访问；本机访问请检查网关密钥"
+                "API 网关拒绝访问（HTTP 403）：请检查网关密钥，"
+                "并确认网关已允许来自本服务所在机器的访问"
             )
-        return f"本地网关返回错误 HTTP {exc.code}（{gateway}）"
+        return f"API 网关返回错误 HTTP {exc.code}（{gateway}）"
     hint = _gateway_error_hint(cfg, gateway)
     if exc is not None:
         return f"{hint}（{str(exc)[:160]}）"
@@ -1213,9 +1218,7 @@ def notify_model_results(results):
     now = int(time.time())
     gw_down = all(
         (not r["ok"]) and r["status"] == 0 and any(
-            k in (r.get("error") or "") for k in (
-                "本地网关不可达", "本地网关鉴权失败", "本地网关拒绝访问", "本地网关拒绝局域网访问", "本地网关返回错误",
-            )
+            k in (r.get("error") or "") for k in GATEWAY_ERR_MARKERS
         )
         for r in results
     )
@@ -1230,7 +1233,7 @@ def notify_model_results(results):
         if not prev or prev[0] != "down":
             with db() as conn:
                 _notify_state_set(conn, "gateway", "down", now)
-            send_telegram("⚠️ 模型监测异常\n本地 API 网关不可达，本轮所有模型探测失败。\n时间：" + _ts_str(now))
+            send_telegram("⚠️ 模型监测异常\nAPI 网关不可达，本轮所有模型探测失败。\n时间：" + _ts_str(now))
         return
 
     def label(mid):
@@ -1286,7 +1289,7 @@ def notify_model_results(results):
             _notify_state_set(conn, k, v, t)
 
     if gateway_was_down:
-        send_telegram("✅ 本地 API 网关已恢复，模型探测恢复正常。\n时间：" + _ts_str(now))
+        send_telegram("✅ API 网关已恢复，模型探测恢复正常。\n时间：" + _ts_str(now))
     if newly:
         # 只提醒本次新达到连续失败阈值的模型；已通知过且尚未恢复的模型不重复提醒
         lines = [f"⚠️ {len(newly)} 个模型连续 {fail_threshold} 次探测失败"]
@@ -1700,10 +1703,7 @@ def run_probe(reason="scheduled"):
             listed = fetch_models(key, gateway)
         except Exception as e:
             msg = _gateway_error_message(cfg, gateway, e)
-            if msg.startswith("本地网关"):
-                gw_err = msg
-            else:
-                gw_err = "本地网关不可达: " + msg
+            gw_err = msg if msg.startswith(GATEWAY_ERR_PREFIX) else "API 网关不可达: " + msg
 
         with db() as conn:
             if listed is not None:

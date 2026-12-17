@@ -322,7 +322,7 @@
   <header>
     <div>
       <h1>模型可用性看板</h1>
-      <p class="sub">自动探测 Cherry Studio 中各模型的可用性，汇总平台余额、实时价格与综合推荐；探测周期、通知等可在配置页调整。</p>
+      <p class="sub">自动探测 API 网关中各模型的可用性，汇总平台余额、实时价格与综合推荐；探测周期、通知等可在配置页调整。</p>
     </div>
     <div class="actions">
       <a class="navlink" href="/config">配置</a>
@@ -399,7 +399,7 @@
     </div>
   </section>
 
-  <footer>探测方式：经 Cherry Studio API 网关（支持本机或局域网远程）发送 max_tokens=1 的最小请求；HTTP 200 记为可用，其余（限流、额度、超时等）记为不可用。刷新周期、网关、Telegram 通知等可在配置页调整。</footer>
+  <footer>探测方式：经 Cherry Studio API 网关发送 max_tokens=1 的最小请求；HTTP 200 记为可用，其余（限流、额度、超时等）记为不可用。刷新周期、网关、Telegram 通知等可在配置页调整。</footer>
 </div>
 
 <div class="fab-stack">
@@ -471,7 +471,7 @@
     if (s.gateway_ok === false) {
       alertEl.hidden = false;
       alertEl.innerHTML = '<span class="msg">' +
-        esc(s.last_error || '本地 API 网关不可达，请确认 Cherry Studio 正在运行并已开启 API 网关。') +
+        esc(s.last_error || 'API 网关不可达，请确认 Cherry Studio 正在运行、已开启 API 网关，并检查网关地址与密钥。') +
         '</span><a class="navlink" href="/config">打开配置页</a>';
     } else {
       alertEl.hidden = true;
@@ -553,7 +553,7 @@
       {
         label: '自动探测间隔',
         value: (d.interval >= 60 ? Math.round(d.interval / 60) + ' <small>分钟</small>' : d.interval + ' <small>秒</small>'),
-        foot: '历史数据保存在本机 SQLite',
+        foot: '历史数据保存在 SQLite',
       },
     ];
     $('#cards').innerHTML = cards.map((c) =>
