@@ -405,6 +405,7 @@ def read_cherry_info(cfg=None):
         "gateway_enabled": None,
         "gateway_host": "",
         "gateway_port": 23333,
+        "lan_http_enabled": None,
     }
     try:
         conn = sqlite3.connect(f"file:{db_path}?mode=ro", uri=True, timeout=3)
@@ -427,6 +428,11 @@ def read_cherry_info(cfg=None):
             host = prefs.get("feature.api_gateway.host")
             if host:
                 info["gateway_host"] = str(host)
+            lan = prefs.get("feature.api_gateway.lan_http_enabled")
+            if isinstance(lan, bool):
+                info["lan_http_enabled"] = lan
+            elif isinstance(lan, str):
+                info["lan_http_enabled"] = lan.strip().lower() == "true"
             port = prefs.get("feature.api_gateway.port")
             try:
                 if port is not None:
@@ -492,14 +498,30 @@ def _gateway_error_hint(cfg, gateway):
 
 
 def _gateway_error_message(cfg, gateway, exc=None):
-    if isinstance(exc, urllib.error.HTTPError) and exc.code in (401, 403):
-        return (
-            f"本地网关鉴权失败（HTTP {exc.code}）：API 网关密钥无效，"
-            "请在 Cherry Studio 重新开启 API 网关，或在配置页填写正确的网关密钥"
-        )
-    hint = _gateway_error_hint(cfg, gateway)
-    if exc is not None and isinstance(exc, urllib.error.HTTPError):
+    if isinstance(exc, urllib.error.HTTPError):
+        body = ""
+        try:
+            body = exc.read().decode("utf-8", "replace")[:300]
+        except Exception:
+            pass
+        low = body.lower()
+        if exc.code in (401, 403):
+            if "lan" in low and ("forbidden" in low or "not reachable" in low):
+                return (
+                    "本地网关拒绝局域网访问（HTTP 403）：请在目标 Cherry Studio 的「设置 → API 网关」中"
+                    "开启允许其他设备通过局域网访问，并确认网关处于运行状态后重试"
+                )
+            if exc.code == 401 or "unauthorized" in low or "invalid api key" in low:
+                return (
+                    f"本地网关鉴权失败（HTTP {exc.code}）：API 网关密钥无效，"
+                    "请在 Cherry Studio 重新开启 API 网关，或在配置页填写正确的网关密钥"
+                )
+            return (
+                "本地网关拒绝访问（HTTP 403）：如通过局域网/远程地址访问，请在 Cherry Studio 的"
+                "「设置 → API 网关」开启允许其他设备通过局域网访问；本机访问请检查网关密钥"
+            )
         return f"本地网关返回错误 HTTP {exc.code}（{gateway}）"
+    hint = _gateway_error_hint(cfg, gateway)
     if exc is not None:
         return f"{hint}（{str(exc)[:160]}）"
     return hint
@@ -1147,14 +1169,22 @@ def public_config(cfg=None):
     out["gateway_api_key"] = ""
     out["telegram_bot_token_set"] = bool(cfg.get("telegram_bot_token"))
     out["gateway_api_key_set"] = bool(cfg.get("gateway_api_key"))
+    gateway_effective = get_gateway_base(cfg)
+    try:
+        gw_host = (urlparse(gateway_effective).hostname or "").lower()
+    except Exception:
+        gw_host = ""
+    gateway_remote = gw_host not in ("", "127.0.0.1", "localhost", "::1", "host.docker.internal")
     out["meta"] = {
         "cherry_sqlite_effective": info.get("db_path"),
         "cherry_sqlite_exists": bool(info.get("db_ok")),
         "cherry_gateway_enabled": info.get("gateway_enabled"),
         "cherry_gateway_host": info.get("gateway_host") or "",
         "cherry_gateway_port": info.get("gateway_port"),
+        "cherry_lan_http_enabled": info.get("lan_http_enabled"),
         "cherry_gateway_key_found": bool(info.get("api_key")),
-        "gateway_effective": get_gateway_base(cfg),
+        "gateway_effective": gateway_effective,
+        "gateway_remote": gateway_remote,
         "gateway_key_available": bool(get_gateway_key(cfg, info)),
         "telegram_ready": _telegram_ready(load_telegram_config(cfg)),
         "telegram_config_file": str(TELEGRAM_CONFIG),
@@ -1276,7 +1306,9 @@ def notify_model_results(results):
     now = int(time.time())
     gw_down = all(
         (not r["ok"]) and r["status"] == 0 and any(
-            k in (r.get("error") or "") for k in ("本地网关不可达", "本地网关鉴权失败", "本地网关返回错误")
+            k in (r.get("error") or "") for k in (
+                "本地网关不可达", "本地网关鉴权失败", "本地网关拒绝访问", "本地网关拒绝局域网访问", "本地网关返回错误",
+            )
         )
         for r in results
     )
@@ -1762,7 +1794,7 @@ def run_probe(reason="scheduled"):
             listed = fetch_models(key, gateway)
         except Exception as e:
             msg = _gateway_error_message(cfg, gateway, e)
-            if msg.startswith("本地网关鉴权失败") or msg.startswith("本地网关返回错误"):
+            if msg.startswith("本地网关"):
                 gw_err = msg
             else:
                 gw_err = "本地网关不可达: " + msg

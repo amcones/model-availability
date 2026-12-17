@@ -76,7 +76,8 @@ docker run -d --name model-availability --restart unless-stopped \
 
 可以把本服务部署在局域网内任意一台常开的机器（NAS、小主机、另一台电脑），连接另一台机器上的 Cherry Studio：
 
-1. **在被连接的 Cherry Studio 机器上开启 API 网关并允许局域网访问**：`设置 → API 网关`，启用服务并允许局域网访问（监听 `0.0.0.0`），记下端口（默认 23333）和网关密钥。
+1. **在被连接的 Cherry Studio 机器上开启 API 网关并允许局域网访问**：`设置 → API 网关`，启用服务并打开「允许其他设备通过局域网访问」开关（网关运行中且监听 `0.0.0.0`），记下端口（默认 23333）和网关密钥。
+   - 该开关对应 Cherry Studio 偏好 `feature.api_gateway.lan_http_enabled`，默认关闭。关闭时从局域网访问模型接口会返回 `HTTP 403: Forbidden: this endpoint is not reachable over the LAN`；看板配置页会读取这个状态并给出提示，需要到 Cherry Studio 界面里手动开启一次
 2. **在部署看板的机器上启动服务并开放局域网访问**：
    - 直接运行：`HOST=0.0.0.0 PORT=8765 python3 app.py`
    - 或 Docker：`docker compose up -d --build`（端口映射默认对局域网开放）

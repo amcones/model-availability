@@ -302,7 +302,7 @@
         <div class="field">
           <label class="title" for="gateway_base">API 网关地址</label>
           <input id="gateway_base" name="gateway_base" type="text" spellcheck="false" placeholder="自动检测">
-          <div class="desc">连接本机留空自动使用 <code>http://127.0.0.1:&lt;端口&gt;/v1</code>；连接局域网其他机器可填 <code>http://192.168.1.100:23333/v1</code>（对方需开启 API 网关并允许局域网访问）；Docker 默认 <code>http://host.docker.internal:23333/v1</code>。</div>
+          <div class="desc">连接本机留空自动使用 <code>http://127.0.0.1:&lt;端口&gt;/v1</code>；连接局域网其他机器可填 <code>http://192.168.1.100:23333/v1</code>（对方需开启 API 网关并开启「允许其他设备通过局域网访问」）；Docker 默认 <code>http://host.docker.internal:23333/v1</code>。</div>
         </div>
         <div class="field">
           <label class="title" for="gateway_api_key">网关密钥<span class="opt">可选，手动覆盖</span></label>
@@ -414,7 +414,9 @@
     rows.push('<div class="meta-row"><span>Cherry Studio API 网关开关</span><b>' +
       '<span class="badge ' + (gwOk ? 'ok' : 'bad') + '">' + esc(gwText) + '</span>' +
       (meta.cherry_gateway_port ? '<div class="hint">端口 ' + esc(meta.cherry_gateway_port) +
-        (meta.cherry_gateway_host ? ' · 监听 ' + esc(meta.cherry_gateway_host) : '') + '</div>' : '') +
+        (meta.cherry_gateway_host ? ' · 监听 ' + esc(meta.cherry_gateway_host) : '') +
+        ' · 局域网访问 ' + (meta.cherry_lan_http_enabled === true ? '已开启' :
+          meta.cherry_lan_http_enabled === false ? '未开启' : '未知') + '</div>' : '') +
       '</b></div>');
     rows.push('<div class="meta-row"><span>网关密钥</span><b>' +
       (meta.gateway_key_available ? b(true, '可用', '') : b(false, '', '缺失')) +
@@ -439,6 +441,8 @@
       }
     } else if (meta.cherry_gateway_enabled === false) {
       warn = '检测到 Cherry Studio 的 API 网关未开启。请打开 Cherry Studio → 设置 → API 网关（/app/api-gateway）启用服务，然后回到本页点击「测试网关连接」。';
+    } else if (meta.gateway_remote && meta.cherry_lan_http_enabled === false) {
+      warn = '目标 Cherry Studio 的 API 网关未开启「允许其他设备通过局域网访问」，局域网探测会被拒绝（HTTP 403）。请到运行 Cherry Studio 的机器打开「设置 → API 网关」，开启局域网访问并确认网关处于运行状态，然后点击「测试网关连接」。';
     } else if (!meta.gateway_key_available) {
       warn = '未能读取到网关密钥。请确认 Cherry Studio 的 API 网关已启用，或在下方手动填写网关密钥。';
     } else if (!meta.telegram_ready && cfg.telegram_enabled) {
