@@ -250,6 +250,12 @@ launchctl bootout   gui/$(id -u)/com.local.model-availability                   
   - AMD GPU Cloud：`GET /v1/usage`（每日消费额度剩余/上限、今日请求与 token） · 积分与用量：<https://developer.amd.com.cn/radeon/activity>
   - 智谱 ZhiPu：账户余额接口 + 资源包列表（token 资源包剩余、按次资源包剩余次数） · 充值：<https://open.bigmodel.cn/finance-center/finance/pay>
   - Jina：<https://jina.ai/zh-CN/api-dashboard/pricing/>；Jina、CherryAI 等未提供余额接口的平台只在「其他平台」中列出
+- **平台用量与 7 天折线图**：点击任一平台用量卡片，弹出该平台近 7 天的折线图，可在「花费 / 请求数 / tokens」之间切换（平台没提供的指标不显示），悬停圆点看具体数值，Esc 或点击遮罩关闭。数据来源因平台而异：
+  - TeamoRouter：平台支持按时间窗口查询，首次即可回溯最近 7 天
+  - AMD GPU Cloud：只提供「今天」，看板每次刷新用量时记录一行，**从启用之日起逐日累积**，满 7 天才完整
+  - 只有余额接口的平台（如 DeepSeek、智谱）：每次刷新记录余额，用相邻采样的**下降量估算当天花费**（充值造成的上升会被忽略），图中以虚线圆点标注为估算，仅供参考；同样从启用之日起累积
+  - 平台没有数据的日子在图上断开，不会当作 0 画出
+  - 数据存放在 SQLite 的 `usage_daily` 与 `balance_samples` 表中
 - **当前状态**：各模型最近一次探测是否可用（`probes.route` 记录本次是 `direct` 直连还是 `gateway` 经网关）、耗时、所选区间可用率、最近错误；每轮探测会按网关最新模型列表自动清理已从网关消失（删除/停用）的模型（状态表、小时矩阵、时间线同步移除）
 - **分时段可用率（按小时）**：所选区间内按本地小时聚合的成功率矩阵
 - **可用性时间线**：按 5 分钟 / 10 分钟 / 30 分钟 / 1 小时等粒度展示每次探测结果
@@ -284,6 +290,7 @@ launchctl bootout   gui/$(id -u)/com.local.model-availability                   
 | `AVAIL_DB` | `availability.sqlite3` | 历史数据文件路径 |
 | `TELEGRAM_CONFIG` | `telegram.json` | 旧版 Telegram 配置文件路径（兼容） |
 
+- 用量接口：`GET /api/usage?provider=<服务商ID>` 返回该平台最近 7 天（含今天）的逐日花费 / 请求数 / tokens，没数据的天为 `null`
 - 配置相关接口：`GET /api/config`、`POST /api/config`、`POST /api/config/reset`、`POST /api/config/test-gateway`、`POST /api/config/test-telegram`
 
 命令行单轮探测：`python3 app.py probe-once`。
