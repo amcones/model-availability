@@ -292,6 +292,24 @@ def init_db():
                 value TEXT NOT NULL,
                 updated_at INTEGER NOT NULL
             );
+            CREATE TABLE IF NOT EXISTS usage_daily (
+                provider_id TEXT NOT NULL,
+                day TEXT NOT NULL,
+                requests INTEGER,
+                tokens INTEGER,
+                cost REAL,
+                currency TEXT DEFAULT '',
+                source TEXT DEFAULT '',
+                updated_at INTEGER NOT NULL,
+                PRIMARY KEY (provider_id, day)
+            );
+            CREATE TABLE IF NOT EXISTS balance_samples (
+                provider_id TEXT NOT NULL,
+                ts INTEGER NOT NULL,
+                balance REAL NOT NULL,
+                currency TEXT DEFAULT ''
+            );
+            CREATE INDEX IF NOT EXISTS idx_balance_samples ON balance_samples(provider_id, ts);
             """
         )
         cols = {r["name"] for r in conn.execute("pragma table_info(probes)")}
@@ -849,6 +867,168 @@ def read_enabled_providers():
     return out
 
 
+USAGE_DAYS = 7
+
+
+def _day_str(ts=None):
+    return time.strftime("%Y-%m-%d", time.localtime(ts if ts is not None else time.time()))
+
+
+def _day_bounds(day):
+    t = time.strptime(day, "%Y-%m-%d")
+    start = int(time.mktime((t.tm_year, t.tm_mon, t.tm_mday, 0, 0, 0, 0, 0, -1)))
+    return start, start + 86400
+
+
+def _usage_upsert(provider_id, day, requests=None, tokens=None, cost=None, currency="", source=""):
+    with db() as conn:
+        conn.execute(
+            """
+            insert into usage_daily(provider_id, day, requests, tokens, cost, currency, source, updated_at)
+            values(?,?,?,?,?,?,?,?)
+            on conflict(provider_id, day) do update set
+                requests=excluded.requests, tokens=excluded.tokens, cost=excluded.cost,
+                currency=excluded.currency, source=excluded.source, updated_at=excluded.updated_at
+            """,
+            (provider_id, day, requests, tokens, cost, currency, source, int(time.time())),
+        )
+
+
+def collect_usage_teamorouter(p):
+    """Teamrouter 支持按时间窗口查询：逐天回溯最近 7 天。"""
+    base = (p.get("base") or "https://api.teamorouter.com/v1").rstrip("/")
+    root = base[:-3] if base.endswith("/v1") else base
+    now = int(time.time())
+    days = [_day_str(now - i * 86400) for i in range(USAGE_DAYS)]
+
+    def one(day):
+        start, end = _day_bounds(day)
+        end = min(end, now)
+        u = http_get_json(f"{root}/v1/usage?start_time={start}&end_time={end}", p["key"])
+        c = http_get_json(f"{root}/v1/billing/costs?start_time={start}&end_time={end}", p["key"])
+        ca = c.get("total_amount") or {}
+        return day, {
+            "requests": int(c.get("requests", u.get("requests", 0)) or 0),
+            "tokens": int((u.get("usage") or {}).get("total_tokens", 0) or 0),
+            "cost": float(ca.get("value", 0) or 0),
+            "currency": ca.get("currency", "USD"),
+        }
+
+    with ThreadPoolExecutor(max_workers=_fetch_pool_size(len(days))) as ex:
+        results = list(ex.map(one, days))
+    for day, r in results:
+        _usage_upsert(p["id"], day, r["requests"], r["tokens"], r["cost"], r["currency"], "api")
+
+
+def collect_usage_amd(p):
+    """AMD 只给「今天」的数据：写入当天一行，之后每天自然累积。"""
+    d = http_get_json("https://developer.amd.com.cn/radeon/api/v1/usage", p["key"])
+    t = d.get("today") or {}
+    day = str(d.get("tf_credits_day") or _day_str())[:10]
+    _usage_upsert(
+        p["id"], day,
+        int(t.get("requests") or 0), int(t.get("total_tokens") or 0),
+        float(t.get("cost") if t.get("cost") is not None else (d.get("daily_cost_used_usd") or 0)),
+        "USD", "api",
+    )
+
+
+def record_balance(provider_id, balance, currency):
+    """记录余额采样；没有用量接口的平台用相邻采样的下降量估算花费。"""
+    now = int(time.time())
+    with db() as conn:
+        last = conn.execute(
+            "select ts, balance from balance_samples where provider_id=? order by ts desc limit 1",
+            (provider_id,),
+        ).fetchone()
+        if not last or abs(last["balance"] - balance) > 1e-9 or now - last["ts"] >= 3600:
+            conn.execute(
+                "insert into balance_samples(provider_id, ts, balance, currency) values(?,?,?,?)",
+                (provider_id, now, float(balance), currency or ""),
+            )
+        conn.execute("delete from balance_samples where ts < ?", (now - 40 * 86400,))
+
+
+def estimate_usage_from_balance(provider_id):
+    """按天汇总余额下降量；上升（充值）的区间忽略，不编造。返回 {day: (cost, currency)}。"""
+    with db() as conn:
+        rows = conn.execute(
+            "select ts, balance, currency from balance_samples where provider_id=? and ts >= ? order by ts",
+            (provider_id, int(time.time()) - (USAGE_DAYS + 1) * 86400),
+        ).fetchall()
+    out = {}
+    for prev, cur in zip(rows, rows[1:]):
+        drop = prev["balance"] - cur["balance"]
+        if drop > 1e-9:
+            day = _day_str(cur["ts"])
+            c, cu = out.get(day, (0.0, cur["currency"] or ""))
+            out[day] = (c + drop, cu)
+    return out
+
+
+def collect_usage(providers, quota_items):
+    """每轮配额刷新后调用：按平台能力采集用量；任一平台失败不影响其他平台。"""
+    by_id = {q["provider_id"]: q for q in quota_items or []}
+
+    def one(p):
+        try:
+            if not p.get("key"):
+                return
+            preset = p.get("preset") or p["id"]
+            base = (p.get("base") or "").lower()
+            if preset == "teamorouter" or "teamorouter.com" in base:
+                collect_usage_teamorouter(p)
+            elif preset == "radeon-cloud":
+                collect_usage_amd(p)
+            else:
+                q = by_id.get(p["id"]) or {}
+                al = q.get("alert") or {}
+                if q.get("status") == "ok" and al.get("kind") == "balance":
+                    record_balance(p["id"], al["value"], al.get("currency", ""))
+                    for day, (cost, cur) in estimate_usage_from_balance(p["id"]).items():
+                        _usage_upsert(p["id"], day, None, None, round(cost, 6), cur, "balance-diff")
+        except Exception:
+            pass
+
+    with ThreadPoolExecutor(max_workers=_fetch_pool_size(max(1, len(providers)))) as ex:
+        list(ex.map(one, providers))
+
+
+def get_usage(provider_id):
+    """返回最近 7 天（含今天）的逐日用量，缺失的天补 null，便于前端画断点。"""
+    days = [_day_str(time.time() - i * 86400) for i in range(USAGE_DAYS - 1, -1, -1)]
+    with db() as conn:
+        rows = {
+            r["day"]: r for r in conn.execute(
+                "select * from usage_daily where provider_id=? and day>=?", (provider_id, days[0])
+            )
+        }
+    series, sources, currency = [], set(), ""
+    for d in days:
+        r = rows.get(d)
+        if r:
+            sources.add(r["source"])
+            currency = r["currency"] or currency
+        series.append({
+            "day": d,
+            "requests": r["requests"] if r else None,
+            "tokens": r["tokens"] if r else None,
+            "cost": r["cost"] if r else None,
+            "estimated": bool(r and r["source"] == "balance-diff"),
+        })
+    name = None
+    for p in read_enabled_providers():
+        if p["id"] == provider_id:
+            name = p["name"]
+    return {
+        "provider_id": provider_id, "name": name, "currency": currency or "",
+        "days": series,
+        "metrics": [m for m in ("cost", "requests", "tokens") if any(x[m] is not None for x in series)],
+        "estimated": "balance-diff" in sources,
+        "has_data": any(x["cost"] is not None or x["requests"] is not None for x in series),
+    }
+
+
 def build_quotas():
     providers = read_enabled_providers()
     now = int(time.time())
@@ -893,6 +1073,10 @@ def refresh_quotas(force=False):
         if not force and time.time() - _quota_state["fetched_at"] < 5:
             return _quota_state["providers"]
         items = build_quotas()
+        try:
+            collect_usage(read_enabled_providers(), items)
+        except Exception:
+            pass
         fp = _quota_fingerprint()
         with _quota_lock:
             _quota_state["fetched_at"] = int(time.time())
@@ -2427,6 +2611,13 @@ class Handler(BaseHTTPRequestHandler):
         elif u.path == "/api/data":
             hours = parse_qs(u.query).get("hours", ["24"])[0]
             body = json.dumps(build_data(hours), ensure_ascii=False).encode()
+            self._send(200, body, "application/json; charset=utf-8")
+        elif u.path == "/api/usage":
+            pid = (parse_qs(u.query).get("provider", [""])[0] or "").strip()
+            if not pid:
+                self._send(400, b'{"error":"missing provider"}', "application/json; charset=utf-8")
+                return
+            body = json.dumps(get_usage(pid), ensure_ascii=False).encode()
             self._send(200, body, "application/json; charset=utf-8")
         elif u.path == "/api/health":
             body = json.dumps({"ok": True, "now": int(time.time())}).encode()
