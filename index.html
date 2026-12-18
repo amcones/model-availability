@@ -112,6 +112,8 @@
   .pill.ok i { background: var(--green); }
   .pill.bad { color: var(--red); border-color: color-mix(in srgb, var(--red) 35%, var(--border)); }
   .pill.bad i { background: var(--red); }
+  .pill.warn { color: var(--amber, #d97706); border-color: color-mix(in srgb, var(--amber, #d97706) 35%, var(--border)); }
+  .pill.warn i { background: var(--amber, #d97706); }
   .pill.busy i { background: var(--amber); animation: pulse 1s infinite; }
   @keyframes pulse { 50% { opacity: .3; } }
 
@@ -462,8 +464,8 @@
     const pill = $('#statusPill');
     let cls = '', txt = '等待探测';
     if (s.probing) { cls = 'busy'; txt = '探测中…'; }
-    else if (s.gateway_ok === false) { cls = 'bad'; txt = '网关异常'; }
-    else if (s.gateway_ok === true) { cls = 'ok'; txt = '网关正常'; }
+    else if (s.gateway_ok === false) { cls = (s.direct_models ? 'warn' : 'bad'); txt = s.direct_models ? '网关异常（直连探测中）' : '网关异常'; }
+    else if (s.gateway_ok === true) { cls = 'ok'; txt = s.direct_models ? ('正常 · 直连 ' + s.direct_models + '/' + s.total_models) : '网关正常'; }
     pill.className = 'pill ' + cls;
     pill.innerHTML = '<i></i><span>' + esc(txt) + '</span>';
 
@@ -472,6 +474,7 @@
       alertEl.hidden = false;
       alertEl.innerHTML = '<span class="msg">' +
         esc(s.last_error || 'API 网关不可达，请确认 Cherry Studio 正在运行、已开启 API 网关，并检查网关地址与密钥。') +
+        (s.direct_models ? '（已配置密钥的 ' + s.direct_models + ' 个模型仍在直连探测，只是无法发现新模型）' : '') +
         '</span><a class="navlink" href="/config">打开配置页</a>';
     } else {
       alertEl.hidden = true;

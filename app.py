@@ -294,6 +294,9 @@ def init_db():
             );
             """
         )
+        cols = {r["name"] for r in conn.execute("pragma table_info(probes)")}
+        if "route" not in cols:  # 探测路径：direct 直连服务商 / gateway 经网关
+            conn.execute("alter table probes add column route text default ''")
 
 
 def _read_db_settings():
@@ -1216,32 +1219,43 @@ def notify_model_results(results):
     fail_threshold = max(1, int(get_config().get("model_fail_threshold") or 2))
     recovery = bool(cfg.get("notify_recovery", True))
     now = int(time.time())
-    gw_down = all(
-        (not r["ok"]) and r["status"] == 0 and any(
-            k in (r.get("error") or "") for k in GATEWAY_ERR_MARKERS
-        )
-        for r in results
-    )
+
+    def _gw_fail(r):
+        return (not r["ok"]) and r["status"] == 0 and any(k in (r.get("error") or "") for k in GATEWAY_ERR_MARKERS)
+
+    # 网关只负责发现模型列表；直连模型不受网关故障影响
+    gw_models_failed = [r for r in results if _gw_fail(r)]
+    gw_down = len(gw_models_failed) == len(results)  # 本轮每个模型都因网关失败
     with db() as conn:
         names = {
             r["model_id"]: (r["provider"], r["model"])
             for r in conn.execute("select model_id, provider, model from models")
         }
         state = _notify_state(conn)
-    if gw_down:
-        prev = state.get("gateway")
-        if not prev or prev[0] != "down":
-            with db() as conn:
-                _notify_state_set(conn, "gateway", "down", now)
-            send_telegram("⚠️ 模型监测异常\nAPI 网关不可达，本轮所有模型探测失败。\n时间：" + _ts_str(now))
-        return
 
     def label(mid):
         p, m = names.get(mid) or ("", mid)
         return f"{p} / {m}" if p else m
 
+    prev_gw = state.get("gateway")
+    gw_marked_down = bool(prev_gw and prev_gw[0] == "down")
+    if gw_models_failed:
+        if not gw_marked_down:
+            with db() as conn:
+                _notify_state_set(conn, "gateway", "down", now)
+            if gw_down:
+                send_telegram("⚠️ 模型监测异常\nAPI 网关不可达，本轮所有模型探测失败。\n时间：" + _ts_str(now))
+            else:
+                send_telegram(
+                    "⚠️ API 网关不可达\n依赖网关的 %d 个模型无法探测；已配置密钥的模型仍在直连探测。\n时间：" % len(gw_models_failed)
+                    + _ts_str(now)
+                )
+        if gw_down:
+            return
+        results = [r for r in results if not _gw_fail(r)]
+
     updates = []
-    gateway_was_down = bool(state.get("gateway") and state["gateway"][0] == "down")
+    gateway_was_down = gw_marked_down and not gw_models_failed
     if gateway_was_down:
         updates.append(("gateway", "ok", now))
 
@@ -1640,38 +1654,66 @@ def telegram_bot_loop():
             time.sleep(5)
 
 
-def probe_one(key, model_id, gateway=None, timeout=None):
+def _direct_target(model_id, configured):
+    """按模型 ID 前缀找到服务商自己的 base + key；任一缺失返回 None（回退到网关）。"""
+    pid, sep, name = model_id.partition(":")
+    if not sep or not name:
+        return None
+    c = configured.get(pid) or {}
+    preset = str(c.get("preset") or (pid if pid in PRESET_DEFAULT_NAMES else ""))
+    base = str(c.get("base") or PRESET_DEFAULT_BASE.get(preset, "")).strip().rstrip("/")
+    key = str(c.get("key") or "").strip()
+    if not base or not key:
+        return None
+    return base, key, name
+
+
+def _error_text(e):
+    body = e.read().decode("utf-8", "replace")
+    try:
+        j = json.loads(body)
+        err = j.get("error")
+        msg = err.get("message") if isinstance(err, dict) else (err if isinstance(err, str) else None)
+        return (msg or j.get("message") or body).strip()[:240] if isinstance(j, dict) else body.strip()[:240]
+    except Exception:
+        return body.strip()[:240]
+
+
+def probe_one(key, model_id, gateway=None, timeout=None, direct=None):
+    """探测单个模型。direct=(base, key, 真实模型名) 时直连服务商，否则经网关。"""
     t0 = time.time()
     cfg = get_config()
-    gateway = (gateway or get_gateway_base(cfg)).rstrip("/")
     timeout = float(timeout or cfg.get("probe_timeout_seconds") or 45)
+    if direct:
+        base, dkey, real_model = direct
+        route = "direct"
+    else:
+        base, dkey, real_model = (gateway or get_gateway_base(cfg)).rstrip("/"), key, model_id
+        route = "gateway"
     payload = {
-        "model": model_id,
+        "model": real_model,
         "messages": [{"role": "user", "content": "ping"}],
         "max_tokens": 1,
         "stream": False,
     }
     req = urllib.request.Request(
-        gateway + "/chat/completions",
+        base + "/chat/completions",
         data=json.dumps(payload).encode(),
-        headers={"Authorization": "Bearer " + (key or ""), "Content-Type": "application/json"},
+        headers={"Authorization": "Bearer " + (dkey or ""), "Content-Type": "application/json",
+                 "User-Agent": "ModelAvailability/1.0"},
         method="POST",
     )
+    # 直连外部服务商走外部 opener（遵循代理等设置）；网关走原来的 opener
+    opener = _ext_opener if direct else _opener
     status, ok, err = 0, 0, ""
     try:
-        with _opener.open(req, timeout=timeout) as r:
+        with opener.open(req, timeout=timeout) as r:
             r.read()
             status = r.status
             ok = 1 if 200 <= status < 300 else 0
     except urllib.error.HTTPError as e:
         status = e.code
-        body = e.read().decode("utf-8", "replace")
-        try:
-            msg = json.loads(body).get("error", {}).get("message")
-            err = msg or body
-        except Exception:
-            err = body
-        err = err.strip()[:240]
+        err = _error_text(e)
     except Exception as e:
         status, err = 0, str(e)[:240]
     return {
@@ -1680,6 +1722,7 @@ def probe_one(key, model_id, gateway=None, timeout=None):
         "ok": ok,
         "latency_ms": int((time.time() - t0) * 1000),
         "error": err,
+        "route": route,
     }
 
 
@@ -1752,32 +1795,37 @@ def run_probe(reason="scheduled"):
                     )
                 ]
 
-        if listed is not None:
-            results = []
+        # 能直连的模型（服务商配置了 base 和 key）不经网关；其余仍走网关
+        targets = {mid: _direct_target(mid, configured) for mid in model_ids}
+        results = []
+        gw_models = [mid for mid, t in targets.items() if not t]
+        if gw_err is not None:
+            # 网关不可达：直连模型照常探测；只有依赖网关的模型才记为网关故障
+            for mid in gw_models:
+                results.append({"model_id": mid, "status": 0, "ok": 0, "latency_ms": 0, "error": gw_err, "route": "gateway"})
+            run_ids = [mid for mid in model_ids if targets[mid]]
+        else:
+            run_ids = list(model_ids)
+        if run_ids:
             with ThreadPoolExecutor(max_workers=workers) as ex:
-                futs = [ex.submit(probe_one, key, mid, gateway, timeout) for mid in model_ids]
+                futs = [ex.submit(probe_one, key, mid, gateway, timeout, targets[mid]) for mid in run_ids]
                 for f in as_completed(futs):
                     results.append(f.result())
-        else:
-            # 网关本身挂了：给已知模型统一记一条失败，时间线上能体现整段不可用
-            results = [
-                {"model_id": mid, "status": 0, "ok": 0, "latency_ms": 0, "error": gw_err}
-                for mid in model_ids
-            ]
 
         ts = int(time.time())
         with db() as conn:
             conn.executemany(
-                "insert into probes(ts, model_id, status, ok, latency_ms, error) values(?,?,?,?,?,?)",
+                "insert into probes(ts, model_id, status, ok, latency_ms, error, route) values(?,?,?,?,?,?,?)",
                 [
-                    (ts, r["model_id"], r["status"], r["ok"], r["latency_ms"], r["error"])
+                    (ts, r["model_id"], r["status"], r["ok"], r["latency_ms"], r["error"], r.get("route") or "")
                     for r in results
                 ],
             )
             if retention_days > 0:
                 conn.execute("delete from probes where ts < ?", (ts - retention_days * 86400,))
         with _lock:
-            _state.update(gateway_ok=gw_err is None, last_probe=ts, last_error=gw_err)
+            _state.update(gateway_ok=gw_err is None, last_probe=ts, last_error=gw_err,
+                          direct_models=sum(1 for t in targets.values() if t), total_models=len(targets))
         try:
             notify_model_results(results)
         except Exception:
@@ -2312,6 +2360,8 @@ def build_data(raw_hours=24):
         "state": {
             "probing": state["probing"],
             "gateway_ok": state["gateway_ok"],
+            "direct_models": state.get("direct_models"),
+            "total_models": state.get("total_models"),
             "last_probe": state["last_probe"],
             "last_error": state["last_error"],
         },
