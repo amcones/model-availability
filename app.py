@@ -1251,7 +1251,21 @@ def apply_config_updates(payload):
         except Exception:
             pass
     _scheduler_wake.set()
+    if any(k in updates for k in ("gateway_base", "gateway_api_key", "providers")):
+        # 网关/服务商变更后立即重新探测，否则首页会一直显示旧网关的报错直到下一轮定时探测
+        threading.Thread(target=_probe_after_config, daemon=True).start()
     return updates, {}
+
+
+def _probe_after_config():
+    # 若上一轮（用旧配置）仍在跑，等它结束再用新配置跑一轮
+    for _ in range(120):
+        with _lock:
+            busy = _state["probing"]
+        if not busy:
+            break
+        time.sleep(1)
+    run_probe("config")
 
 
 def public_config(cfg=None):
